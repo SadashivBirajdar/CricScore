@@ -1,45 +1,349 @@
 # CricScore
 
-An Android cricket scorer built with Kotlin, Jetpack Compose, Room and coroutines. A configured build shares live matches using Firestore; Firebase scoring requires an approved scorer.
+**Ball-by-ball cricket scoring, live match updates, and tournament insights for Android.**
 
-Debug builds without Firebase also offer a local demo admin login on the account screen. It is for demonstration only: it edits the existing local Room data on that device, does not share scores or manage other scorers, and grants no Firebase privileges. Sign out to return to view-only mode. Demo access is not available in release builds or when Firebase is configured; without Firebase, release builds show local data read-only.
+CricScore helps you manage teams, score matches, and follow tournament standings in one app. Built with Kotlin and Jetpack Compose, it uses Room for local storage and optionally connects to Firebase for shared live scoring.
 
-The application ID is `com.sadashiv.cricscore`. Android treats this as a different app from earlier builds using `com.sadashiv.myapplication`, so their locally stored matches and profiles are not automatically transferred.
+## Features
 
-The app uses MVVM with three layers: `domain` contains the cricket rules, models and repository contracts; `data` implements persistence with Room or Firestore and handles serialization; `presentation` contains the Compose screens, ViewModel and UI state. The activity wires the repositories to the ViewModel.
+- **Ball-by-ball scoring:** Record runs, extras, wickets, and free hits with live commentary.
+- **Detailed match views:** Switch between Live, Scorecard, Squads, and Overs.
+- **Scoring corrections:** Edit or undo deliveries, with scores and statistics recalculated.
+- **Team and player management:** Create profiles, manage team membership, and select playing squads.
+- **Tournament standings:** Track points and net run rate across completed matches.
+- **Player statistics and rankings:** Compare batting and bowling performances.
+- **Custom power overs:** Double runs and apply a five-run team penalty for each wicket.
+- **Shared live scores:** Use Firestore to publish matches for viewers without requiring sign-in.
+- **Role-based access:** Administrators approve scorers; signing in alone does not grant editing access.
 
-## Enable live scoring
+> CricScore includes custom playing rules and does not implement every Law of Cricket. See [Scoring rules](#scoring-rules) and [Known limitations](#known-limitations) before using it for a competition.
 
-1. Create a Firebase project on the Spark plan. Register the Android package `com.sadashiv.cricscore`, download `google-services.json`, and place it in `app/google-services.json`. It contains project configuration, not a scorer password. Keep credentials and service-account keys out of the app.
-2. Create a Firestore **Standard** database and enable Email/Password in Firebase Authentication. Create the first admin user (`saddybirajdar@gmail.com`) in Authentication, secure the account, and copy its UID.
-3. Publish `firestore.rules` in the Firestore Rules console, or use `firebase deploy --only firestore:rules --project PROJECT_ID`. Before sharing the app, create an empty Firestore document `admins/<admin UID>` using the Firebase console. This one-time bootstrap grants admin access; the app cannot grant or modify admin roles. Protect that account and the Firebase console. Further admin accounts must also be provisioned by a trusted administrator in the console.
-4. Rebuild and install the app. Anyone can view published matches and players without signing in; do not publish private information. Use **Login as scorer or admin** on Home (or the toolbar menu) to register or sign in. A signed-in viewer can verify their email and request scorer access. An admin signs in with the same form, opens **Manage scorers**, and approves or rejects requests and revokes existing scorers in the app. An admin who also wants to score must separately request and receive scorer approval from an admin. Existing `scorers/<UID>` documents remain valid; older entries without an email appear by UID. Firestore rules enforce these permissions regardless of the interface; sign-in alone grants no editing access. Only trusted scorers should be approved because cricket scoring logic is enforced by the app.
-5. To publish Room data and the default profiles, sign in as an approved scorer on the device containing them and select **Import local data**. Teams are published by name; each local player and match is published once per installation. Retries skip previously imported items. Importing players or matches from another device can create duplicates. Later local changes are not automatically synchronized to imported items; make further changes online. The original Room data stays on the device. Deploy the updated rules before using teams online.
+## Contents
 
-Every recorded delivery, correction or undo commits one match-document write. Other actions such as creating teams and matches, updating profiles and importing data use additional writes; import uses one write per new team and two per new player or match. Public listeners and security-rule checks also consume reads. Monitor [Firebase quotas](https://firebase.google.com/docs/firestore/quotas); live updates and scorecard availability can stop when the free quota is exhausted. Firestore documents are limited to 1 MiB; this implementation stores the delivery history in the match document.
+- [Getting started](#getting-started)
+- [Firebase setup](#firebase-setup)
+- [Using the app](#using-the-app)
+- [Scoring rules](#scoring-rules)
+- [Standings, statistics, and rankings](#standings-statistics-and-rankings)
+- [Data and synchronization](#data-and-synchronization)
+- [Architecture and tech stack](#architecture-and-tech-stack)
+- [Tests](#tests)
+- [Known limitations](#known-limitations)
 
-Scoring writes use online transactions: concurrent deliveries are applied to the latest score when still valid, rather than overwriting each other. An action is rejected if the innings, batters, bowling rules or earlier delivery history changed in a way that makes it unsafe; undo and editing require the same delivery history the scorer saw. Check the latest score and try again in that case. Two scorers entering the same real-world ball can still record it twice, so coordinate who scores each delivery. A disconnected viewer can see cached scores with a warning, but those may be stale. Scorers need a connection and current approval to edit. If `google-services.json` is absent, existing local data is view-only, and sign-in and editing are unavailable. Firestore is the source of truth in configured builds; Room remains available for explicit import rather than automatic two-way sync.
+## Getting started
 
-The bottom navigation provides Home, Matches and Teams. Home has cards for Tournament table, Players, Stats and Ranking; account access remains in the Home toolbar menu. Create player profiles in Players and create teams in Teams, even before adding players. Open a team to add or remove registered players; removal keeps their profiles and existing match rosters. Each player belongs to at most one team, and moving an assigned player requires confirmation. Team membership is managed in Teams. Enter a tournament name when creating a match or change it on the match screen; leave it blank for **Unassigned**. Tournament names, player names and team names are matched case-insensitively after trimming. Players with the same name on the same team are combined; a player changing teams is counted separately. Profile edits do not change past match identities.
+### Requirements
 
-The player picker stays open when adding players and marks players already on the team. Deleting a team removes its players' team assignments but retains their profiles and past match rosters. In Firestore, deletion clears assignments in separate transactions; if interrupted, review the team and retry deletion to finish removing remaining assignments. Do not import data or use an older app to modify the team while deleting it. Deploy the updated Firestore rules before deleting teams online.
+| Requirement | Configuration |
+|---|---|
+| Android Studio | A version compatible with Android Gradle Plugin 9.5.3 |
+| Android SDK | Compile SDK 37, minor API level 1; target SDK 37 |
+| Device or emulator | Android 8.0 (API 26) or later |
+| Gradle JVM | Java 25, as specified in `gradle/gradle-daemon-jvm.properties` |
+| Firebase | Optional for local viewing; required for shared live scoring |
 
-Approved scorers can edit and delete players and teams from their lists. Renaming a team updates current player assignments but leaves historical matches, statistics and standings under the original name. Online team renames support up to 450 assigned players and require the updated Firestore rules; avoid using older app versions or importing data while renaming.
+Use the included Gradle wrapper. Java source compatibility is set to Java 11; this is separate from the JVM used to run Gradle.
 
-Open **Tournament table** on Home to select a tournament, see its matches and view standings. Teams from its matches appear even before completing a match. Completed wins earn two points, ties one and losses zero. Teams are sorted by points, then net run rate (NRR), then name. NRR is total runs scored per six legal balls faced minus total runs conceded per six legal balls bowled, using match team totals including power-over adjustments. An all-out innings uses its full scheduled overs; a successful chase uses the actual legal balls faced. NRR is shown as unavailable when either aggregate ball count is zero. Incomplete matches do not contribute to points or NRR; no-result matches and revised targets are not supported.
+### Build and run
 
-Stats and rankings include **completed matches only** and recalculate after scoring, undo or reassignment. They use the scorecard's doubled power-over runs and bowling figures. Batting average is runs divided by dismissals (not-outs are excluded); strike rate is runs per 100 balls, with a 12-ball minimum for its leaderboard. Economy is runs conceded per six legal balls, with a six-ball minimum for its leaderboard. Bowling average and strike rate require a bowler-credited wicket. Fifties are scores of 50–99; hundreds are scores of 100 or more.
+1. Clone the repository:
 
-Tournament rankings are custom, not official ratings. Batters need at least 12 balls faced and earn **runs + strike rate / 10** points. Bowlers need at least six legal balls and earn **25 × wickets + 2 × max(0, 12 − economy)** points. Rankings sort descending by points, with ties ordered by player name then team. Run outs do not count as bowler wickets, and power-over wicket deductions are not charged to bowlers.
+   ```bash
+   git clone https://github.com/SadashivBirajdar/CricScore.git
+   cd CricScore
+   ```
 
-During match setup, choose two registered teams, a player count of 2–11 per side and which team bats first. Teams need at least that many players; when a roster is larger, select exactly the requested number of playing members. Select the striker and non-striker at the beginning of each innings, and choose a new batter after a wicket when another delivery is needed. Roster order does not determine batting order. Editing or deleting a profile does not change existing match rosters. Select a bowler at the beginning of each over, enter the delivery, and record it. The match toolbar provides Live, Scorecard, Squads and Overs tabs. Live shows commentary and completed-over summaries; Overs also shows an in-progress over. Over summaries include wides and no-balls, and their team runs include any power-over deductions. Use **Edit delivery** to correct its runs, extra type or dismissal while retaining its bowler, batters and power-over choice; set runs to zero or dismissal to NONE to remove just that part. Corrections must pass the same rules as a new delivery. **Remove delivery** or **Undo** removes the entire latest delivery. Repeat Undo to reverse earlier deliveries, even across innings or after a result. Scores, commentary, statistics and rankings are recalculated.
+2. Open the project in Android Studio and let Gradle sync. Install the required SDK components if prompted.
+3. For shared live scoring, complete [Firebase setup](#firebase-setup) before building.
+4. Select the `app` run configuration and an emulator or connected device, then click **Run**.
 
-Delivery badges highlight wides, no-balls, fours, sixes and wickets in the live feed and over summaries. The badge shows the actual team-score change, so a four in a power over appears as 8; wickets take color precedence over extras, while their badge still shows both.
+You can also build a debug APK from the terminal:
 
-On a fresh installation, 56 players across seven teams are added locally, using the names in `DefaultPlayers.kt` and no role tags. Profiles can be edited or deleted and are not re-added on reopening. Database upgrades retain local matches and profiles and create team entries from existing player affiliations without replacing existing teams. Uninstalling or clearing app data deletes local matches and profiles. Firebase player profiles are not replaced or automatically seeded; configured builds display the existing cloud data. The local roster can be published with **Import local data**, which adds profiles and does not delete cloud profiles or deduplicate by name.
+```bash
+./gradlew assembleDebug
+```
 
-At the start of any over, independently in each innings, choose a normal or power over before recording its first delivery. The choice remains fixed for the over, including wides and no-balls; undoing its first delivery allows it to be chosen again. During each power over all runs, including extras, are doubled; each wicket also deducts five runs from the team total. The deduction is not charged to the bowler or batter, and team totals can be negative. Older matches retain their original roster-order batting and preset power-over rules.
+The APK is generated at `app/build/outputs/apk/debug/app-debug.apk`.
 
-The scorer supports wides, no-balls, byes, leg byes, free hits, bowled, caught, lbw, stumped, hit wicket and run out. Wide runs are entered in addition to the automatic wide; no-ball runs are bat runs in addition to the automatic no-ball. A no-ball creates a free hit, which carries through subsequent wides and no-balls. Bowling figures exclude byes, leg byes and power-over wicket deductions.
+### Build modes
 
-This is not a complete implementation of every Law of Cricket or competition playing condition. It does not support byes or leg byes on a no-ball, penalty runs other than the power-over wicket deduction, retirements, substitutions, declarations, multiple dismissals on one delivery, unusual dismissals, fielder attribution, interruptions or revised targets. It also does not model every boundary, overthrow or run-out crossing scenario. Use another scorer where those cases or official match compliance are required.
+| Build | Behavior |
+|---|---|
+| Firebase configured | Displays cloud data. Approved scorers can edit online; viewers can follow published scores. |
+| Debug without Firebase | Displays local Room data. The account screen also provides a local demo admin login. |
+| Release without Firebase | Displays local data read-only. Sign-in and scoring are unavailable. |
+
+The debug demo edits data on that device only. It cannot share scores, manage cloud scorers, or grant Firebase privileges. Sign out to return to view-only mode. Demo access is disabled in release builds and when Firebase is configured.
+
+## Firebase setup
+
+### 1. Connect your Firebase project
+
+1. Create a Firebase project. The Spark plan can be used, subject to its quotas.
+2. Register an Android app with package name `com.sadashiv.cricscore`.
+3. Download `google-services.json` and place it at:
+
+   ```text
+   app/google-services.json
+   ```
+
+4. Create a **Firestore Standard** database.
+5. In **Firebase Authentication**, enable the **Email/Password** sign-in provider.
+
+The build applies the Google Services plugin when the configuration file is present. Use your own Firebase project when running a fork.
+
+> `google-services.json` contains client project configuration, not an administrator password. It does not replace access controls. Never put service-account keys, passwords, or signing credentials in the app or repository.
+
+### 2. Deploy Firestore rules
+
+Publish [`firestore.rules`](firestore.rules) through the Firebase console, or use the Firebase CLI:
+
+```bash
+firebase deploy --only firestore:rules --project YOUR_PROJECT_ID
+```
+
+Deploy the current rules before using online team management, including renaming and deleting teams.
+
+> Published matches, players, and teams are publicly readable under these rules. Do not upload private information.
+
+### 3. Bootstrap the first administrator
+
+1. Create a user with an email address you control in Firebase Authentication.
+2. Copy that user's UID.
+3. In the Firestore console, create an empty document at `admins/<USER_UID>`.
+4. Rebuild and install the app, then sign in using that user's credentials.
+
+Administrator access is granted by the UID document, not by a particular email address. The app cannot create or modify administrator roles. Additional administrators must be provisioned by a trusted administrator through the Firebase console.
+
+### 4. Approve scorers
+
+| Role | Access |
+|---|---|
+| Viewer | View published scores and profiles without signing in |
+| Registered user | Verify their email and request scorer access |
+| Approved scorer | Score matches and manage players and teams |
+| Administrator | Review requests, approve or reject scorers, and revoke scorer access |
+
+Use **Login as scorer or admin** on Home or in the toolbar menu. A registered user must verify their email before requesting scorer access. Administrators manage requests through **Manage scorers**.
+
+Administrator and scorer permissions are separate: an administrator who wants to score must also request and receive scorer approval. Existing `scorers/<UID>` documents remain valid; entries without an email are displayed by UID.
+
+Firestore rules enforce permissions independently of the interface. Only approve trusted scorers: cricket scoring logic is enforced by the app.
+
+## Using the app
+
+### Navigation
+
+The bottom navigation provides **Home**, **Matches**, and **Teams**. Home contains shortcuts to **Tournament table**, **Players**, **Stats**, and **Ranking**. Account options are available from the Home toolbar menu.
+
+### Manage teams and players
+
+- Create player profiles in **Players** and teams in **Teams**. Teams can be created before adding players.
+- Open a team to add or remove registered players. The picker stays open and marks existing members.
+- A player can belong to one team at a time. Moving an assigned player requires confirmation.
+- Removing a player from a team retains their profile and existing match rosters.
+- Approved scorers can edit or delete players and teams from their lists.
+
+Profile edits do not rewrite past match identities or squads. Renaming a team updates current player assignments, but historical matches, statistics, and standings retain the original name.
+
+Online team renames support up to **450 assigned players**. Do not import data or modify the team through an older app version while renaming it.
+
+Deleting a team retains player profiles and historical match rosters while clearing current assignments. In Firestore, assignments are cleared in separate transactions. If deletion is interrupted, review the team and retry. Avoid imports or edits through an older app version during deletion.
+
+### Set up and score a match
+
+1. Choose two registered teams, **2-11 players per side**, and which team bats first.
+2. Select exactly the requested number of playing members if a team has a larger roster.
+3. Optionally enter a tournament name. A blank name places the match under **Unassigned**; it can be changed later.
+4. Select the striker and non-striker at the beginning of each innings.
+5. At the start of each over, select the bowler and choose a normal or power over.
+6. Record deliveries and select a new batter after a wicket when another delivery is needed.
+
+Batting order is chosen during play, not determined by roster order.
+
+| Match tab | What it shows |
+|---|---|
+| Live | Current match information, delivery commentary, and completed-over summaries |
+| Scorecard | Batting and bowling figures |
+| Squads | The match's selected players |
+| Overs | Completed overs and the current in-progress over |
+
+Over summaries include wides, no-balls, and any power-over deductions. Delivery badges highlight boundaries, extras, and wickets using the actual team-score change: a four in a power over appears as **8**. Wickets take color precedence, while badges still show extras.
+
+### Correct a delivery
+
+Use **Edit delivery** to change runs, extra type, or dismissal while retaining the bowler, batters, and power-over choice. Set runs to zero or dismissal to `NONE` to remove that part of the delivery. Corrections must satisfy the same rules as new deliveries.
+
+**Remove delivery** or **Undo** removes the entire latest delivery. Repeat Undo to reverse earlier deliveries, including across innings or after a result. Scores, commentary, statistics, and rankings are recalculated.
+
+## Scoring rules
+
+### Extras and dismissals
+
+Supported extras are wides, no-balls, byes, and leg byes. Supported dismissals are bowled, caught, lbw, stumped, hit wicket, and run out.
+
+- Wide runs are entered **in addition to** the automatic wide.
+- No-ball runs are bat runs **in addition to** the automatic no-ball.
+- A no-ball creates a free hit, which carries through subsequent wides and no-balls.
+- Bowling figures exclude byes, leg byes, and power-over wicket deductions.
+- Run outs do not count as bowler-credited wickets.
+
+### Custom power overs
+
+A normal or power over can be selected independently at the start of any over in each innings.
+
+| Rule | Power-over behavior |
+|---|---|
+| Runs | All runs, including extras, are doubled |
+| Wickets | Each wicket deducts five runs from the team total |
+| Individual figures | The wicket deduction is not charged to the batter or bowler |
+| Team total | Can become negative |
+| Changing the choice | Fixed after the first delivery, including a wide or no-ball; undoing that delivery allows reselection |
+
+Older matches retain their original roster-order batting and preset power-over rules.
+
+## Standings, statistics, and rankings
+
+### Tournament table
+
+Open **Tournament table** on Home to select a tournament and view its matches and standings. Teams appear once included in a match, even before it finishes.
+
+| Result | Points |
+|---|---|
+| Win | 2 |
+| Tie | 1 |
+| Loss | 0 |
+
+Teams are ordered by points, then net run rate (NRR), then name. Only completed matches contribute points or NRR.
+
+```text
+NRR = (total runs scored * 6 / total legal balls faced)
+    - (total runs conceded * 6 / total legal balls bowled)
+```
+
+NRR uses team totals including power-over adjustments. An all-out innings uses its full scheduled overs; a successful chase uses the actual legal balls faced. NRR is unavailable when either aggregate ball count is zero. No-result matches and revised targets are not supported.
+
+### Player statistics
+
+Statistics and rankings use **completed matches only** and recalculate after scoring, undo, or tournament reassignment. They use the scorecard's doubled power-over runs and bowling figures.
+
+| Metric | Calculation or qualification |
+|---|---|
+| Batting average | Runs divided by dismissals; not-outs do not add a dismissal |
+| Batting strike rate | Runs per 100 balls; leaderboard minimum of 12 balls faced |
+| Bowling economy | Runs conceded per six legal balls; leaderboard minimum of six legal balls |
+| Bowling average and strike rate | Require at least one bowler-credited wicket |
+| Fifties | Individual innings scores of 50-99 |
+| Hundreds | Individual innings scores of 100 or more |
+
+Tournament, player, and team names are matched case-insensitively after trimming. Statistics combine players with the same name on the same team; a player appearing for a different team is counted separately.
+
+### Custom rankings
+
+These are CricScore-specific rankings, not official ratings:
+
+```text
+Batting points = runs + strike rate / 10
+Bowling points = 25 * wickets + 2 * max(0, 12 - economy)
+```
+
+Batters need at least **12 balls faced**; bowlers need at least **six legal balls**. Rankings sort by points descending, then player name and team.
+
+## Data and synchronization
+
+### Local storage and imports
+
+On a fresh installation, Room is seeded with **56 players across seven teams**, defined in [`DefaultPlayers.kt`](app/src/main/java/com/sadashiv/cricscore/data/DefaultPlayers.kt), without role tags. Editing or deleting these profiles does not cause them to be re-added on reopening.
+
+Database upgrades retain local matches and profiles and create teams from existing player affiliations without replacing existing teams. Uninstalling the app or clearing its data deletes local matches and profiles.
+
+Firebase builds display existing cloud data; local profiles are not automatically published or used to replace cloud profiles. To publish local data:
+
+1. Sign in as an approved scorer on the device containing the local data.
+2. Select **Import local data**.
+3. Make subsequent changes online.
+
+Teams are published by name. Each local player and match is imported once per installation, and retries skip previously imported items. Importing from another device can create duplicates; imports do not deduplicate profiles by name or delete cloud profiles.
+
+The original Room data stays on the device. Later local edits are not synchronized to imported items. Firestore is the source of truth in configured builds; this is **not automatic two-way synchronization**.
+
+### Connectivity and concurrent scoring
+
+Scorers need an internet connection and current approval to edit. Disconnected viewers may see cached scores with a warning; those scores can be stale.
+
+Online transactions apply concurrent deliveries to the latest score when still valid. An action is rejected if the innings, batters, bowling rules, or prior delivery history changed in a way that makes it unsafe. Editing and undo require the same delivery history the scorer saw. Check the latest score before retrying.
+
+Two scorers can still enter the same real-world ball twice. Coordinate who records each delivery.
+
+### Firebase usage and limits
+
+- Each recorded delivery, correction, or undo commits one match-document write.
+- Creating teams or matches, updating profiles, and importing data use additional writes.
+- Imports use one write per new team and two per new player or match.
+- Public listeners and security-rule checks consume reads.
+- Delivery history is stored inside the match document, which is subject to Firestore's **1 MiB document limit**.
+
+Monitor [Firebase quotas](https://firebase.google.com/docs/firestore/quotas). Live updates and scorecard availability can stop when the available quota is exhausted.
+
+### Application identity
+
+The application ID is `com.sadashiv.cricscore`. Android treats it as a different app from earlier builds using `com.sadashiv.myapplication`; their local matches and profiles are not automatically transferred.
+
+## Architecture and tech stack
+
+CricScore follows **MVVM** with separate domain, data, and presentation layers.
+
+```text
+app/src/
+|-- main/java/com/sadashiv/cricscore/
+|   |-- MainActivity.kt      # Wires repositories and the ViewModel
+|   |-- domain/             # Cricket rules, models, and repository contracts
+|   |-- data/               # Room, Firestore, and serialization
+|   `-- presentation/       # Compose screens, ViewModel, and UI state
+|-- debug/                  # Local demo login implementation
+|-- release/                # Demo-disabled release implementation
+|-- test/                   # JVM unit tests
+`-- androidTest/            # Device and database tests
+```
+
+| Area | Technologies |
+|---|---|
+| Language | Kotlin |
+| Interface | Jetpack Compose, Material 3 |
+| State and asynchronous work | ViewModel, coroutines, Flow |
+| Local persistence | Room, KSP |
+| Cloud services | Firebase Authentication, Cloud Firestore |
+| Testing | JUnit, coroutine test utilities, AndroidX Test, Espresso |
+| Build | Gradle Kotlin DSL, version catalog |
+
+Dependency versions are maintained in [`gradle/libs.versions.toml`](gradle/libs.versions.toml).
+
+## Tests
+
+Run JVM unit tests:
+
+```bash
+./gradlew testDebugUnitTest
+```
+
+Run instrumentation tests with an emulator or device connected:
+
+```bash
+./gradlew connectedDebugAndroidTest
+```
+
+The test sources cover cricket rules, match timelines, tournament statistics and standings, ViewModel behavior, and Room persistence.
+
+## Known limitations
+
+CricScore does not yet support:
+
+- Byes or leg byes on a no-ball.
+- Penalty runs other than the custom power-over wicket deduction.
+- Retirements, substitutions, or declarations.
+- Multiple dismissals on one delivery or unusual dismissal types.
+- Fielder attribution.
+- Interruptions, no-result matches, or revised targets.
+- Every boundary, overthrow, or run-out crossing scenario.
+
+Use another scorer when these cases or official competition compliance are required.
