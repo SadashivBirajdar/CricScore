@@ -156,7 +156,7 @@ Deleting a team retains player profiles and historical match rosters while clear
 2. Select exactly the requested number of playing members if a team has a larger roster.
 3. Optionally enter a tournament name. A blank name places the match under **Unassigned**; it can be changed later.
 4. Select the striker and non-striker at the beginning of each innings.
-5. At the start of each over, select the bowler and choose a normal or power over.
+5. At the start of each over, select the bowler. Overs are normal by default; you may choose one power over per innings.
 6. Record deliveries and select a new batter after a wicket when another delivery is needed.
 
 Batting order is chosen during play, not determined by roster order.
@@ -190,7 +190,7 @@ Supported extras are wides, no-balls, byes, and leg byes. Supported dismissals a
 
 ### Custom power overs
 
-A normal or power over can be selected independently at the start of any over in each innings.
+Every over is normal by default. At the start of an over, a scorer may choose to make it the innings' single power over. Once a power over has started, the power option is disabled for the rest of that innings; the second innings has its own independent choice. Undoing the first delivery of a power over makes the choice available again.
 
 | Rule | Power-over behavior |
 |---|---|
@@ -199,6 +199,7 @@ A normal or power over can be selected independently at the start of any over in
 | Individual figures | The wicket deduction is not charged to the batter or bowler |
 | Team total | Can become negative |
 | Changing the choice | Fixed after the first delivery, including a wide or no-ball; undoing that delivery allows reselection |
+| Availability | One power over per innings; all other overs are normal |
 
 Older matches retain their original roster-order batting and preset power-over rules.
 

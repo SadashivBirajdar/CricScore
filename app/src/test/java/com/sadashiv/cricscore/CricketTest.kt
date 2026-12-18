@@ -42,6 +42,18 @@ class CricketTest {
         assertFalse(Cricket.calculate(config, listOf(ball(extra = Extra.NO_BALL), ball())).current.freeHit)
     }
 
+    @Test fun selectedDismissalsAllowEitherBatterExceptForLbW() {
+        val state = Cricket.calculate(config, emptyList())
+        listOf(Dismissal.BOWLED, Dismissal.HIT_WICKET, Dismissal.CAUGHT, Dismissal.STUMPED)
+            .forEach { dismissal ->
+                assertNull(Cricket.validate(config, state, ball(dismissal = dismissal, dismissed = "A1")))
+                assertNull(Cricket.validate(config, state, ball(dismissal = dismissal, dismissed = "A2")))
+            }
+        assertNull(Cricket.validate(config, state, ball(dismissal = Dismissal.LBW, dismissed = "A1")))
+        assertEquals("Only the striker can be dismissed this way.",
+            Cricket.validate(config, state, ball(dismissal = Dismissal.LBW, dismissed = "A2")))
+    }
+
     @Test fun chaseAndUndoRecomputeResult() {
         val short = config.copy(overs = 1, powerOvers = emptySet())
         val first = listOf(ball(1)) + List(5) { ball() }
@@ -115,6 +127,22 @@ class CricketTest {
         assertNull(Cricket.calculate(cfg, firstOver).current.powerOver)
     }
 
+    @Test fun onlyOnePowerOverCanBeChosenPerInnings() {
+        val cfg = config.copy(overs = 3, manualSelection = true, powerOvers = emptySet())
+        val opening = ball().copy(striker = "A3", nonStriker = "A1", powerOver = false)
+        val firstOver = listOf(opening) + List(5) { ball().copy(powerOver = false) }
+        val afterNormalOver = Cricket.calculate(cfg, firstOver)
+        assertFalse(afterNormalOver.current.powerOverUsed)
+
+        val powerOver = listOf(ball(bowler = "B2").copy(powerOver = true)) +
+            List(5) { ball(bowler = "B2").copy(powerOver = true) }
+        val afterPowerOver = Cricket.calculate(cfg, firstOver + powerOver)
+        assertTrue(afterPowerOver.current.powerOverUsed)
+        assertNull(Cricket.validate(cfg, afterPowerOver, ball(bowler = "B1").copy(powerOver = false)))
+        assertEquals("Only one power over is allowed per innings.",
+            Cricket.validate(cfg, afterPowerOver, ball(bowler = "B1").copy(powerOver = true)))
+    }
+
     @Test fun setupCanChooseSecondTeamToBatFirst() {
         val setup = MatchSetup("A", "B", "A1\nA2", "B1\nB2", "2", "", team2BatsFirst = true, manualSelection = true)
         val result = setup.validate().getOrThrow()
@@ -125,14 +153,16 @@ class CricketTest {
 
     @Test fun manualSecondInningsAllowsDifferentOpenersAndPowerChoice() {
         val cfg = config.copy(overs = 1, powerOvers = emptySet(), manualSelection = true)
-        val opening = ball(4).copy(striker = "A3", nonStriker = "A1", powerOver = false)
-        val firstInnings = listOf(opening) + List(5) { ball().copy(powerOver = false) }
+        val opening = ball(4).copy(striker = "A3", nonStriker = "A1", powerOver = true)
+        val firstInnings = listOf(opening) + List(5) { ball().copy(powerOver = true) }
         val second = Cricket.calculate(cfg, firstInnings)
         assertEquals("", second.current.striker)
+        assertTrue(second.innings.first().powerOverUsed)
         val chase = ball(2, bowler = "A2", innings = 1).copy(striker = "B3", nonStriker = "B1", powerOver = true)
         assertNull(Cricket.validate(cfg, second, chase))
         val state = Cricket.calculate(cfg, firstInnings + chase)
         assertEquals(4, state.current.runs)
+        assertTrue(state.current.powerOverUsed)
         assertEquals("B3", state.current.striker)
         assertEquals(4, state.current.batting.first { it.name == "B3" }.runs)
     }

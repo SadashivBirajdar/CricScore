@@ -1,7 +1,12 @@
 package com.sadashiv.cricscore.domain
 
 enum class Extra { NONE, WIDE, NO_BALL, BYE, LEG_BYE }
-enum class Dismissal { NONE, BOWLED, CAUGHT, LBW, STUMPED, HIT_WICKET, RUN_OUT }
+enum class Dismissal {
+    NONE, BOWLED, CAUGHT, LBW, STUMPED, HIT_WICKET, RUN_OUT;
+
+    val allowsNonStrikerSelection: Boolean
+        get() = this in setOf(BOWLED, CAUGHT, STUMPED, HIT_WICKET, RUN_OUT)
+}
 
 data class MatchConfig(
     val team1: String,
@@ -45,7 +50,8 @@ data class InningsState(
     val currentBowler: String,
     val previousBowler: String,
     val complete: Boolean,
-    val powerOver: Boolean? = null
+    val powerOver: Boolean? = null,
+    val powerOverUsed: Boolean = false
 )
 
 data class MatchState(val innings: List<InningsState>, val result: String?) {
@@ -81,6 +87,7 @@ object Cricket {
         var currentBowler = ""
         var previousBowler = ""
         var powerOver: Boolean? = null
+        var powerOverUsed = false
         for (ball in balls) {
             if (config.manualSelection) {
                 if (striker.isEmpty()) striker = ball.striker
@@ -90,6 +97,7 @@ object Cricket {
             batting.first { it.name == nonStriker }.appeared = true
             if (currentBowler.isEmpty()) {
                 powerOver = if (config.manualSelection) requireNotNull(ball.powerOver) else legal / 6 + 1 in config.powerOvers
+                if (config.manualSelection && powerOver == true) powerOverUsed = true
             }
             val multiplier = if (powerOver == true) 2 else 1
             val extraBase = if (ball.extra == Extra.WIDE || ball.extra == Extra.NO_BALL) 1 else 0
@@ -135,7 +143,7 @@ object Cricket {
             (target != null && score > target)
         return InningsState(if (index == 0) config.team1 else config.team2, batting, bowling,
             striker, nonStriker, score, wickets, legal, extras, penalties, freeHit,
-            currentBowler, previousBowler, complete, powerOver)
+            currentBowler, previousBowler, complete, powerOver, powerOverUsed)
     }
 
     fun validate(config: MatchConfig, state: MatchState, ball: Delivery): String? {
@@ -155,6 +163,8 @@ object Cricket {
             if (ball.powerOver == null) return "Choose whether this is a power over."
             if (current.currentBowler.isNotEmpty() && ball.powerOver != current.powerOver)
                 return "The power-over choice cannot change during an over."
+            if (current.currentBowler.isEmpty() && current.powerOverUsed && ball.powerOver)
+                return "Only one power over is allowed per innings."
         }
         if (ball.bowler !in fielders) return "Select a bowler."
         if (current.currentBowler.isNotEmpty() && current.currentBowler != ball.bowler) return "The same bowler must finish the over."
@@ -163,7 +173,8 @@ object Cricket {
         if ((ball.extra == Extra.BYE || ball.extra == Extra.LEG_BYE) && ball.runs == 0) return "Enter at least one bye or leg bye."
         if (ball.dismissal != Dismissal.NONE) {
             if (ball.dismissed != selectedStriker && ball.dismissed != selectedNonStriker) return "Select the dismissed batter."
-            if (ball.dismissal != Dismissal.RUN_OUT && ball.dismissed != selectedStriker) return "Only the striker can be dismissed this way."
+            if (!ball.dismissal.allowsNonStrikerSelection && ball.dismissed != selectedStriker)
+                return "Only the striker can be dismissed this way."
             if ((ball.extra == Extra.NO_BALL || current.freeHit) && ball.dismissal != Dismissal.RUN_OUT) return "Only run out is supported on a no-ball or free hit."
             if (ball.extra == Extra.WIDE && ball.dismissal !in setOf(Dismissal.RUN_OUT, Dismissal.STUMPED, Dismissal.HIT_WICKET)) return "That dismissal is not valid on a wide."
             if (ball.extra != Extra.WIDE && ball.dismissal == Dismissal.STUMPED && ball.runs != 0) return "A stumping cannot include completed runs."

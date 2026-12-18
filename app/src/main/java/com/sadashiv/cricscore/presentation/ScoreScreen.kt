@@ -407,7 +407,7 @@ private fun SetupScreen(players: List<PlayerProfile>, teams: List<String>, tourn
     }
     OutlinedTextField(overs, { overs = it }, label = { Text("Overs per innings (1–50)") },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
-    Text("Choose power overs at the start of each over in each innings.")
+    Text("Overs are normal by default. You can choose one power over per innings.")
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(onClick = onBack) { Text("Back") }
         Button(enabled = !busy, onClick = {
@@ -709,11 +709,11 @@ private fun MatchScreen(config: MatchConfig, balls: List<Delivery>, state: Match
     var bowler by remember(index) { mutableStateOf("") }
     var selectedStriker by rememberSaveable(index) { mutableStateOf("") }
     var selectedNonStriker by rememberSaveable(index) { mutableStateOf("") }
-    var selectedPower by rememberSaveable(index) { mutableStateOf<Boolean?>(null) }
+    var selectedPower by rememberSaveable(index) { mutableStateOf<Boolean?>(false) }
     LaunchedEffect(balls) {
         runs = 0; extra = Extra.NONE; dismissal = Dismissal.NONE; dismissed = ""
         selectedStriker = ""; selectedNonStriker = ""
-        if (innings.currentBowler.isEmpty()) { bowler = ""; selectedPower = null }
+        if (innings.currentBowler.isEmpty()) { bowler = ""; selectedPower = false }
     }
     val chosenBowler = innings.currentBowler.ifEmpty { bowler }
     var editing by remember { mutableStateOf(false) }
@@ -778,7 +778,8 @@ private fun MatchScreen(config: MatchConfig, balls: List<Delivery>, state: Match
             Text("Choose the over type before the first delivery")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = selectedPower == false, onClick = { selectedPower = false }, label = { Text("Normal") })
-                FilterChip(selected = selectedPower == true, onClick = { selectedPower = true }, label = { Text("Power ×2 / −5") })
+                FilterChip(selected = selectedPower == true, enabled = !innings.powerOverUsed,
+                    onClick = { selectedPower = true }, label = { Text("Power ×2 / −5") })
             }
         }
         val available = batters.filter { name -> innings.batting.none { it.name == name && (it.appeared || it.dismissal.isNotEmpty()) } }
@@ -822,13 +823,17 @@ private fun MatchScreen(config: MatchConfig, balls: List<Delivery>, state: Match
         Text("Dismissal")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Dismissal.entries.forEach { item ->
-                FilterChip(selected = dismissal == item, onClick = { dismissal = item }, label = { Text(item.name.replace('_', ' ')) })
+                FilterChip(selected = dismissal == item, onClick = {
+                    dismissal = item
+                    dismissed = if (item == Dismissal.NONE) "" else striker
+                }, label = { Text(item.name.replace('_', ' ')) })
             }
         }
         if (dismissal != Dismissal.NONE) {
-            Text("Batter out")
+            Text(if (dismissal.allowsNonStrikerSelection) "Batter out" else "Batter out (striker only)")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(striker, nonStriker).filter { it.isNotEmpty() }.forEach { player ->
+                (if (dismissal.allowsNonStrikerSelection) listOf(striker, nonStriker) else listOf(striker))
+                    .filter { it.isNotEmpty() }.forEach { player ->
                     FilterChip(selected = dismissed == player, onClick = { dismissed = player }, label = { Text(player) })
                 }
             }
@@ -1066,14 +1071,19 @@ private fun LastDeliveryEditor(config: MatchConfig, before: MatchState, original
                 Text("Dismissal")
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Dismissal.entries.forEach { item ->
-                        FilterChip(selected = dismissal == item, enabled = !busy, onClick = { dismissal = item; error = null },
+                        FilterChip(selected = dismissal == item, enabled = !busy, onClick = {
+                            dismissal = item
+                            dismissed = if (item == Dismissal.NONE) "" else striker
+                            error = null
+                        },
                             label = { Text(item.name.replace('_', ' ')) })
                     }
                 }
                 if (dismissal != Dismissal.NONE) {
-                    Text("Batter out")
+                    Text(if (dismissal.allowsNonStrikerSelection) "Batter out" else "Batter out (striker only)")
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(striker, nonStriker).filter { it.isNotEmpty() }.forEach { player ->
+                        (if (dismissal.allowsNonStrikerSelection) listOf(striker, nonStriker) else listOf(striker))
+                            .filter { it.isNotEmpty() }.forEach { player ->
                             FilterChip(selected = dismissed == player, enabled = !busy,
                                 onClick = { dismissed = player; error = null }, label = { Text(player) })
                         }
