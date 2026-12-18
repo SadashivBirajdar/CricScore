@@ -725,6 +725,17 @@ private fun MatchScreen(config: MatchConfig, balls: List<Delivery>, state: Match
         OutlinedButton(enabled = !busy && tournamentName.trim().ifEmpty { "Unassigned" } != config.tournament,
             onClick = { onTournament(tournamentName) }) { Text("Save tournament") }
     } else Text("Tournament: ${config.tournament}")
+    if (state.innings.size == 2 && state.result == null) {
+        val target = state.innings[0].runs + 1
+        val runsNeeded = (target - innings.runs).coerceAtLeast(0)
+        val ballsRemaining = (config.overs * 6 - innings.legalBalls).coerceAtLeast(0)
+        Text(
+            "${innings.team} need $runsNeeded ${if (runsNeeded == 1) "run" else "runs"} " +
+                "from $ballsRemaining ${if (ballsRemaining == 1) "ball" else "balls"} to win",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.primary
+        )
+    }
     state.innings.forEachIndexed { i, score ->
         Text("${score.team}: ${score.runs}/${score.wickets} (${Cricket.overs(score.legalBalls)}/${config.overs})",
             style = MaterialTheme.typography.titleLarge)
@@ -773,7 +784,7 @@ private fun MatchScreen(config: MatchConfig, balls: List<Delivery>, state: Match
         Text(state.result, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
     } else if (canEdit) {
         val isPower = if (config.manualSelection) innings.powerOver ?: selectedPower else innings.legalBalls / 6 + 1 in config.powerOvers
-        Text("Over ${innings.legalBalls / 6 + 1}${if (isPower == true) " · POWER: runs ×2, wicket −5" else ""}${if (innings.freeHit) " · FREE HIT" else ""}")
+        Text("Over ${innings.legalBalls / 6 + 1}${if (isPower == true) " · POWER: runs ×2, wicket −5" else ""}")
         if (config.manualSelection && innings.currentBowler.isEmpty()) {
             Text("Choose the over type before the first delivery")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

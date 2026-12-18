@@ -34,12 +34,13 @@ class CricketTest {
         assertNotNull(Cricket.validate(config, MatchState(listOf(state), null), ball()))
     }
 
-    @Test fun freeHitSurvivesWideAndRejectsBowled() {
+    @Test fun noBallDoesNotCreateFreeHitAndStillAllowsOnlyRunOutOnThatDelivery() {
         val state = Cricket.calculate(config, listOf(ball(extra = Extra.NO_BALL), ball(extra = Extra.WIDE)))
-        assertTrue(state.current.freeHit)
-        assertNotNull(Cricket.validate(config, state, ball(dismissal = Dismissal.BOWLED, dismissed = "A1")))
+        assertNull(Cricket.validate(config, state, ball(dismissal = Dismissal.BOWLED, dismissed = "A1")))
         assertNull(Cricket.validate(config, state, ball(dismissal = Dismissal.RUN_OUT, dismissed = "A2")))
-        assertFalse(Cricket.calculate(config, listOf(ball(extra = Extra.NO_BALL), ball())).current.freeHit)
+        assertEquals("Only run out is supported on a no-ball.",
+            Cricket.validate(config, Cricket.calculate(config, emptyList()), ball(extra = Extra.NO_BALL,
+                dismissal = Dismissal.BOWLED, dismissed = "A1")))
     }
 
     @Test fun selectedDismissalsAllowEitherBatterExceptForLbW() {

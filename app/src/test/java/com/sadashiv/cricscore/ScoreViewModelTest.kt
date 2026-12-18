@@ -391,7 +391,7 @@ class ScoreViewModelTest {
         vm.recordDelivery(ball)
         advanceUntilIdle()
         vm.editLastDelivery(ball, 0, Extra.NO_BALL, Dismissal.BOWLED, "A1")
-        assertEquals("Only run out is supported on a no-ball or free hit.", vm.events.first())
+        assertEquals("Only run out is supported on a no-ball.", vm.events.first())
         assertEquals(ball, repo.matchData.value.single().deliveries.last())
         repo.failWrites = true
         vm.editLastDelivery(ball, 0, Extra.NONE, Dismissal.NONE, "")
@@ -429,7 +429,7 @@ class ScoreViewModelTest {
         assertEquals(1, vm.state.value.selected!!.score.current.legalBalls)
     }
 
-    @Test fun editLastLegalBallToNoBallReopensInningsAndCreatesFreeHit() = runTest {
+    @Test fun editLastLegalBallToNoBallReopensInningsWithoutFreeHit() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val repo = FakeRepository()
         val vm = ScoreViewModel(repo)
@@ -451,7 +451,6 @@ class ScoreViewModelTest {
         assertEquals(1, score.innings.size)
         assertEquals(5, score.current.legalBalls)
         assertEquals(2, score.current.runs)
-        assertTrue(score.current.freeHit)
         assertEquals(1, score.current.extras)
         assertEquals("A2", score.current.nonStriker)
         assertEquals(6, repo.matchData.value.single().deliveries.size)
@@ -700,7 +699,7 @@ class ScoreViewModelTest {
         assertEquals(listOf(corrected), repo.serverMatch!!.deliveries)
     }
 
-    @Test fun concurrentNoBallMakesLaterBowledDismissalInvalid() = runTest {
+    @Test fun concurrentNoBallDoesNotPreventLaterBowledDismissal() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val repo = FakeOnlineRepository()
         repo.accessData.value = CloudAccess("scorer@example.com", approved = true)
@@ -711,10 +710,10 @@ class ScoreViewModelTest {
         advanceUntilIdle()
         val noBall = Delivery(0, 0, Extra.NO_BALL, Dismissal.NONE, "", "B1")
         repo.serverMatch = repo.serverMatch!!.copy(deliveries = listOf(noBall), revision = 2)
-        vm.recordDelivery(Delivery(0, 0, Extra.NONE, Dismissal.BOWLED, "A1", "B1"))
+        val bowled = Delivery(0, 0, Extra.NONE, Dismissal.BOWLED, "A1", "B1")
+        vm.recordDelivery(bowled)
         advanceUntilIdle()
-        assertEquals("Could not save: Only run out is supported on a no-ball or free hit.", vm.events.first())
-        assertEquals(listOf(noBall), repo.serverMatch!!.deliveries)
+        assertEquals(listOf(noBall, bowled), repo.serverMatch!!.deliveries)
     }
 
     private class FakeOnlineRepository : OnlineScoreRepository {

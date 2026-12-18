@@ -46,7 +46,6 @@ data class InningsState(
     val legalBalls: Int,
     val extras: Int,
     val penalties: Int,
-    val freeHit: Boolean,
     val currentBowler: String,
     val previousBowler: String,
     val complete: Boolean,
@@ -83,7 +82,6 @@ object Cricket {
         var legal = 0
         var extras = 0
         var penalties = 0
-        var freeHit = false
         var currentBowler = ""
         var previousBowler = ""
         var powerOver: Boolean? = null
@@ -130,8 +128,6 @@ object Cricket {
                     batting.firstOrNull { !it.appeared && it.name != striker && it.name != nonStriker }?.name.orEmpty()
                 if (striker == ball.dismissed) striker = replacement else nonStriker = replacement
             }
-            if (ball.extra == Extra.NO_BALL) freeHit = true
-            else if (ball.extra != Extra.WIDE) freeHit = false
             if (ball.extra != Extra.WIDE && ball.extra != Extra.NO_BALL && legal % 6 == 0) {
                 val old = striker; striker = nonStriker; nonStriker = old
                 previousBowler = currentBowler
@@ -142,7 +138,7 @@ object Cricket {
         val complete = wickets >= players.size - 1 || legal >= config.overs * 6 ||
             (target != null && score > target)
         return InningsState(if (index == 0) config.team1 else config.team2, batting, bowling,
-            striker, nonStriker, score, wickets, legal, extras, penalties, freeHit,
+            striker, nonStriker, score, wickets, legal, extras, penalties,
             currentBowler, previousBowler, complete, powerOver, powerOverUsed)
     }
 
@@ -175,7 +171,8 @@ object Cricket {
             if (ball.dismissed != selectedStriker && ball.dismissed != selectedNonStriker) return "Select the dismissed batter."
             if (!ball.dismissal.allowsNonStrikerSelection && ball.dismissed != selectedStriker)
                 return "Only the striker can be dismissed this way."
-            if ((ball.extra == Extra.NO_BALL || current.freeHit) && ball.dismissal != Dismissal.RUN_OUT) return "Only run out is supported on a no-ball or free hit."
+            if (ball.extra == Extra.NO_BALL && ball.dismissal != Dismissal.RUN_OUT)
+                return "Only run out is supported on a no-ball."
             if (ball.extra == Extra.WIDE && ball.dismissal !in setOf(Dismissal.RUN_OUT, Dismissal.STUMPED, Dismissal.HIT_WICKET)) return "That dismissal is not valid on a wide."
             if (ball.extra != Extra.WIDE && ball.dismissal == Dismissal.STUMPED && ball.runs != 0) return "A stumping cannot include completed runs."
             if (ball.dismissal != Dismissal.RUN_OUT && ball.runs != 0) return "Only run outs can include completed runs in this scorer."

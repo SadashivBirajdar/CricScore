@@ -6,7 +6,7 @@ CricScore helps you manage teams, score matches, and follow tournament standings
 
 ## Features
 
-- **Ball-by-ball scoring:** Record runs, extras, wickets, and free hits with live commentary.
+- **Ball-by-ball scoring:** Record runs, extras, and wickets with live commentary.
 - **Detailed match views:** Switch between Live, Scorecard, Squads, and Overs.
 - **Scoring corrections:** Edit or undo deliveries, with scores and statistics recalculated.
 - **Team and player management:** Create profiles, manage team membership, and select playing squads.
@@ -184,7 +184,7 @@ Supported extras are wides, no-balls, byes, and leg byes. Supported dismissals a
 
 - Wide runs are entered **in addition to** the automatic wide.
 - No-ball runs are bat runs **in addition to** the automatic no-ball.
-- A no-ball creates a free hit, which carries through subsequent wides and no-balls.
+- No-balls do not create free hits. Only run outs are supported as dismissals on a no-ball delivery.
 - Bowling figures exclude byes, leg byes, and power-over wicket deductions.
 - Run outs do not count as bowler-credited wickets.
 
