@@ -22,9 +22,10 @@ import com.sadashiv.cricscore.presentation.ScoreViewModel
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val local = RoomScoreRepository(ScoreDatabase.get(this).scores())
+        val local = RoomScoreRepository(ScoreDatabase.get(this).scores(), applicationContext)
         val repository = if (FirebaseApp.getApps(this).isEmpty()) local
-            else CloudScoreRepository(FirebaseFirestore.getInstance(), FirebaseAuth.getInstance(), applicationContext)
+            else CloudScoreRepository(FirebaseFirestore.getInstance(), FirebaseAuth.getInstance(),
+                applicationContext, local)
         val demo = if (repository === local) DemoMode.create() else null
         val factory = ScoreViewModel.Factory(repository, local, demo)
         setContent {

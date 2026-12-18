@@ -29,6 +29,8 @@ data class ScoreUiState(
     val matches: List<MatchPresentation> = emptyList(),
     val players: List<PlayerProfile> = emptyList(),
     val savedTeams: List<String> = emptyList(),
+    val teamLogos: Map<String, String> = emptyMap(),
+    val teamLogoError: String? = null,
     val playerSearch: String = "",
     val tournaments: List<TournamentStats> = emptyList(),
     val standings: List<TournamentStandings> = emptyList(),
@@ -87,6 +89,7 @@ class ScoreViewModel(
                     mutableState.update { it.copy(email = access.email, approved = access.approved,
                         admin = access.admin, requestPending = access.requestPending, accessMessage = access.message,
                         scorerRequests = emptyList(), approvedScorers = emptyList(), adminError = null) }
+                    if (access.approved) online.schedulePendingMatchSync()
                     if (access.admin) coroutineScope {
                         launch {
                             online.scorerRequests()
@@ -130,6 +133,11 @@ class ScoreViewModel(
             repository.teams()
                 .catch { error -> mutableState.update { it.copy(loadError = "Could not load teams: ${error.message}") } }
                 .collect { teams -> mutableState.update { it.copy(savedTeams = teams) } }
+        }
+        viewModelScope.launch {
+            repository.teamLogos()
+                .catch { error -> mutableState.update { it.copy(teamLogoError = "Could not load team logos: ${error.message}") } }
+                .collect { logos -> mutableState.update { it.copy(teamLogos = logos, teamLogoError = null) } }
         }
     }
 
@@ -229,6 +237,16 @@ class ScoreViewModel(
         mutableState.update { it.copy(selectedTeam = team.trim(), screen = Screen.TEAM_DETAIL) }
     }
 
+    fun saveTeamLogo(team: String, uri: String) {
+        val name = state.value.teams.firstOrNull { it.equals(team.trim(), ignoreCase = true) }
+            ?: return message("Team no longer exists.")
+        save { repository.saveTeamLogo(name, uri) }
+    }
+
+    fun reportError(message: String) {
+        this.message(message)
+    }
+
     fun createTeam(name: String) {
         val trimmed = name.trim()
         if (trimmed.isEmpty() || trimmed.length > 200) return message("Enter a team name of up to 200 characters.")
@@ -321,6 +339,9 @@ class ScoreViewModel(
             val match = SavedMatch(title = "${config.team1} vs ${config.team2}", config = config)
             val id = repository.saveMatch(match)
             mutableState.first { state -> state.matches.any { it.match.id == id } || state.loadError != null }
+            if (state.value.matches.firstOrNull { it.match.id == id }?.match?.pendingSync == true) {
+                message("Match saved on this device. It will sync to Firestore when writes are available.")
+            }
             if (state.value.loadError == null && state.value.screen == Screen.SETUP) openMatch(id)
         }
     }
@@ -356,7 +377,7 @@ class ScoreViewModel(
             val name = player.name.trim()
             val role = player.role.trim()
             val id = if (returnToPlayers && player.id != 0L) {
-                repository.updatePlayerDetails(player.id, name, role)
+                repository.updatePlayerDetails(player.id, name, role, player.logoUri)
                 player.id
             } else repository.savePlayer(player.copy(name = name, team = if (returnToPlayers) "" else player.team.trim(), role = role))
             mutableState.first { state -> state.players.any { it.id == id && it.name == name && it.role == role } || state.loadError != null }
@@ -395,6 +416,10 @@ class ScoreViewModel(
 
     private fun updateMatch(base: SavedMatch, change: MatchChange) = save {
         val match = repository.updateMatch(base.id, change)
+        if (match.pendingSync) {
+            message("Saved on this device. It will sync to Firestore when writes are available.")
+            return@save
+        }
         val updated = mutableState.first { state ->
             state.matches.any {
                 it.match.id == match.id && if (cloud != null) it.match.revision >= match.revision else it.match == match

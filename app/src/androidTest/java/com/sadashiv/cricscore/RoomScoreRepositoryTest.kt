@@ -5,6 +5,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.sadashiv.cricscore.data.RoomScoreRepository
 import com.sadashiv.cricscore.data.ScoreDatabase
+import com.sadashiv.cricscore.data.toPendingMatch
+import com.sadashiv.cricscore.data.toSavedMatch
 import com.sadashiv.cricscore.domain.PlayerProfile
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -56,7 +58,7 @@ class RoomScoreRepositoryTest {
 
     @Test fun oldDatabasesPreserveMatchesPlayersAndExistingEmptyTeams() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        for ((version, hasTeams) in (1..5).map { it to false } + (2 to true)) {
+        for ((version, hasTeams) in (1..5).map { it to false } + (2 to true) + (6 to true)) {
             val name = "score-test-${UUID.randomUUID()}.db"
             val path = context.getDatabasePath(name)
             path.parentFile!!.mkdirs()
@@ -66,6 +68,7 @@ class RoomScoreRepositoryTest {
             if (hasTeams) {
                 old.execSQL("CREATE TABLE teams (`key` TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL)")
                 old.execSQL("INSERT INTO teams VALUES ('empty', 'Empty')")
+                if (version == 6) old.execSQL("INSERT INTO teams VALUES ('lions', 'Lions')")
             }
             val config = """{"team1":"A","team2":"B","players1":["A1","A2"],"players2":["B1","B2"],"overs":2,"powerOvers":[]}"""
             val deliveries = """[{"innings":0,"runs":1,"extra":"NONE","dismissal":"NONE","dismissed":"","bowler":"B1"}]"""
@@ -88,6 +91,42 @@ class RoomScoreRepositoryTest {
                 database.close()
                 context.deleteDatabase(name)
             }
+        }
+    }
+
+    @Test fun queuedMatchSnapshotsCoalesceAndSurviveDatabaseReopen() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "score-test-${UUID.randomUUID()}.db"
+        var database = ScoreDatabase.build(context, name)
+        val config = com.sadashiv.cricscore.domain.MatchConfig(
+            "A", "B", listOf("A1", "A2"), listOf("B1", "B2"), 2, emptySet())
+        try {
+            val dao = database.scores()
+            val first = com.sadashiv.cricscore.domain.SavedMatch(
+                id = 42, title = "A vs B", config = config, updatedAt = 100)
+                .toPendingMatch()
+            dao.savePendingMatch(first)
+            val latest = com.sadashiv.cricscore.domain.SavedMatch(
+                id = 42, title = "A vs B", config = config,
+                deliveries = listOf(com.sadashiv.cricscore.domain.Delivery(
+                    0, 1, com.sadashiv.cricscore.domain.Extra.NONE,
+                    com.sadashiv.cricscore.domain.Dismissal.NONE, "", "B1")),
+                revision = 2, updatedAt = 200
+            ).toPendingMatch()
+            dao.savePendingMatch(latest)
+            assertEquals(latest, dao.pendingMatchesOnce().single())
+
+            database.close()
+            database = ScoreDatabase.build(context, name)
+            val restored = database.scores().pendingMatchesOnce().single().toSavedMatch()
+            assertEquals(2, restored.revision)
+            assertEquals(200, restored.updatedAt)
+            assertTrue(restored.pendingSync)
+            assertEquals("A vs B", restored.title)
+            assertEquals(1, restored.deliveries.single().runs)
+        } finally {
+            database.close()
+            context.deleteDatabase(name)
         }
     }
 

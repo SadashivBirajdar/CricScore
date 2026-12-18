@@ -3,6 +3,7 @@ package com.sadashiv.cricscore.domain
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 
 data class SavedMatch(
     val id: Long = 0,
@@ -10,16 +11,28 @@ data class SavedMatch(
     val config: MatchConfig,
     val deliveries: List<Delivery> = emptyList(),
     val createdAt: Long = System.currentTimeMillis(),
-    val revision: Long = 0
+    val revision: Long = 0,
+    val updatedAt: Long = 0,
+    val pendingSync: Boolean = false
 )
 
-data class PlayerProfile(val id: Long = 0, val name: String, val team: String, val role: String)
+data class PlayerProfile(
+    val id: Long = 0,
+    val name: String,
+    val team: String,
+    val role: String,
+    val logoUri: String = ""
+)
 
 interface ScoreRepository {
     fun matches(): Flow<List<SavedMatch>>
     fun players(): Flow<List<PlayerProfile>>
     fun teams(): Flow<List<String>>
+    fun teamLogos(): Flow<Map<String, String>> = flowOf(emptyMap())
     suspend fun createTeam(name: String): Boolean
+    suspend fun saveTeamLogo(team: String, uri: String) {
+        error("Team logos are not supported.")
+    }
     suspend fun renameTeam(oldName: String, newName: String)
     suspend fun deleteTeam(name: String)
     suspend fun saveMatch(match: SavedMatch): Long
@@ -30,9 +43,9 @@ interface ScoreRepository {
         return updated
     }
     suspend fun savePlayer(player: PlayerProfile): Long
-    suspend fun updatePlayerDetails(id: Long, name: String, role: String) {
+    suspend fun updatePlayerDetails(id: Long, name: String, role: String, logoUri: String? = null) {
         val player = players().first().firstOrNull { it.id == id } ?: error("Player is no longer available.")
-        savePlayer(player.copy(name = name, role = role))
+        savePlayer(player.copy(name = name, role = role, logoUri = logoUri ?: player.logoUri))
     }
     suspend fun updatePlayerTeam(id: Long, expectedTeam: String, team: String) {
         val player = players().first().firstOrNull { it.id == id } ?: error("Player is no longer available.")
@@ -60,6 +73,7 @@ interface DemoLogin {
 
 interface OnlineScoreRepository : ScoreRepository {
     val showingCache: StateFlow<Boolean?>
+    fun schedulePendingMatchSync() {}
     fun access(): Flow<CloudAccess>
     suspend fun signIn(email: String, password: String)
     suspend fun register(email: String, password: String)

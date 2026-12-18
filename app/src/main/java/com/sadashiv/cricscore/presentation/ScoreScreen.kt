@@ -1,22 +1,31 @@
 package com.sadashiv.cricscore.presentation
 
+import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -27,6 +36,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sadashiv.cricscore.R
 import com.sadashiv.cricscore.domain.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -78,7 +90,7 @@ fun ScoreApp(viewModel: ScoreViewModel) {
                         Screen.TEAM_ADD_PLAYER -> "Add player to ${ui.selectedTeam}"
                         Screen.STATS -> "Stats"
                         Screen.RANKING -> "Ranking"
-                        Screen.STANDINGS -> "Tournament table"
+                        Screen.STANDINGS -> "Points table"
                         Screen.ACCOUNT -> "Scorer / admin login"
                         Screen.ADMIN -> "Manage scorers"
                         Screen.HOME -> "CricScore"
@@ -151,12 +163,9 @@ fun ScoreApp(viewModel: ScoreViewModel) {
                         else -> "Local scores · Firebase not configured · view only"
                     },
                     style = MaterialTheme.typography.titleMedium)
-                    OutlinedButton(onClick = { viewModel.navigate(Screen.ACCOUNT) }) {
-                    Text(if (ui.email == null) "Login as scorer or admin" else "Account and scorer access")
-                    }
                     if (canEdit) Button(enabled = ui.loadError == null, onClick = { viewModel.navigate(Screen.SETUP) }) { Text("New match") }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        HomeNavigationCard("Tournament table", R.drawable.ic_nav_matches, Modifier.weight(1f)) {
+                        HomeNavigationCard("Points table", R.drawable.ic_nav_matches, Modifier.weight(1f)) {
                             viewModel.navigate(Screen.STANDINGS)
                         }
                         HomeNavigationCard("Players", R.drawable.ic_nav_players, Modifier.weight(1f)) {
@@ -175,19 +184,19 @@ fun ScoreApp(viewModel: ScoreViewModel) {
                     if (ui.loading) Text("Loading matches...")
                     else if (ui.matches.isEmpty() && ui.loadError == null)
                         Text(if (canEdit) "No matches yet. Start one to begin scoring." else "No matches available yet.")
-                    ui.matches.take(3).forEach { MatchCard(it, viewModel::openMatch) }
+                    ui.matches.take(3).forEach { MatchCard(it, ui.teamLogos, viewModel::openMatch) }
                 }
                 Screen.MATCHES -> {
                     Text("Matches", style = MaterialTheme.typography.headlineSmall)
                     if (canEdit) Button(enabled = ui.loadError == null, onClick = { viewModel.navigate(Screen.SETUP) }) { Text("New match") }
                     if (ui.loading) Text("Loading matches...")
                     else if (ui.matches.isEmpty() && ui.loadError == null) Text("No matches yet.")
-                    ui.matches.forEach { MatchCard(it, viewModel::openMatch) }
+                    ui.matches.forEach { MatchCard(it, ui.teamLogos, viewModel::openMatch) }
                 }
                 Screen.STATS, Screen.RANKING -> TournamentScreen(ui.tournaments, ui.tournament,
                     ranking = ui.screen == Screen.RANKING, onSelect = viewModel::selectTournament)
                 Screen.STANDINGS -> StandingsScreen(ui.standings, ui.standing, ui.matches,
-                    viewModel::selectTournament, viewModel::openMatch)
+                    ui.teamLogos, viewModel::selectTournament, viewModel::openMatch)
                 Screen.SETUP -> if (canEdit) {
                     SetupScreen(ui.players, ui.teams, ui.tournaments.map { it.tournament }, onBack = { viewModel.navigate(Screen.HOME) },
                         onCreate = viewModel::createTeamMatch, busy = ui.busy || ui.loadError != null)
@@ -196,15 +205,17 @@ fun ScoreApp(viewModel: ScoreViewModel) {
                     search = ui.playerSearch, onSearch = viewModel::searchPlayers,
                     onEdit = viewModel::openPlayerEditor, onDelete = viewModel::deletePlayer,
                     busy = ui.busy || ui.loadError != null, canEdit = canEdit)
-                Screen.TEAMS -> TeamsScreen(ui.teams, ui.players, viewModel::openTeam, canEdit,
+                Screen.TEAMS -> TeamsScreen(ui.teams, ui.players, ui.teamLogos, ui.teamLogoError,
+                    viewModel::openTeam, canEdit,
                     busy = ui.busy || ui.loadError != null, onRename = viewModel::renameTeam,
-                    onDelete = viewModel::deleteTeam, onCreate = { viewModel.navigate(Screen.TEAM_CREATE) })
+                    onDelete = viewModel::deleteTeam, onCreate = { viewModel.navigate(Screen.TEAM_CREATE) },
+                    onSaveLogo = viewModel::saveTeamLogo, onLogoError = viewModel::reportError)
                 Screen.TEAM_CREATE -> if (canEdit) {
                     CreateTeamScreen(ui.busy || ui.loadError != null, viewModel::createTeam) {
                         viewModel.navigate(Screen.TEAMS)
                     }
                 } else Text("Scorer access is required.")
-                Screen.TEAM_DETAIL -> TeamDetail(ui.selectedTeam, ui.teamPlayers, canEdit,
+                Screen.TEAM_DETAIL -> TeamDetail(ui.selectedTeam, ui.teamLogos, ui.teamPlayers, canEdit,
                     busy = ui.busy || ui.loadError != null,
                     onBack = { viewModel.navigate(Screen.TEAMS) },
                     onAdd = { viewModel.navigate(Screen.TEAM_ADD_PLAYER) },
@@ -246,6 +257,7 @@ fun ScoreApp(viewModel: ScoreViewModel) {
                 } else {
                     val selected = ui.selected!!
                     MatchScreen(selected.match.config, selected.match.deliveries, selected.score,
+                        selected.match.pendingSync,
                         ui.busy || ui.loadError != null, canEdit, matchTab,
                         onRecord = viewModel::recordDelivery, onUndo = viewModel::undo,
                         onTournament = viewModel::assignTournament, onEdit = viewModel::editLastDelivery)
@@ -352,15 +364,32 @@ internal fun CricketLogo(size: Int, decorative: Boolean = false) {
 }
 
 @Composable
-private fun MatchCard(item: MatchPresentation, onOpen: (Long) -> Unit) {
+private fun MatchCard(item: MatchPresentation, teamLogos: Map<String, String>, onOpen: (Long) -> Unit) {
     val match = item.match
     OutlinedCard(onClick = { onOpen(match.id) }, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp)) {
-            Text(match.title, style = MaterialTheme.typography.titleMedium)
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                MatchTeam(match.config.team1, teamLogos, Modifier.weight(1f))
+                Text("vs", style = MaterialTheme.typography.bodySmall)
+                MatchTeam(match.config.team2, teamLogos, Modifier.weight(1f))
+            }
             Text(match.config.tournament, style = MaterialTheme.typography.bodySmall)
             val score = item.score
             Text(score.result ?: "${score.current.team} ${score.current.runs}/${score.current.wickets} (${Cricket.overs(score.current.legalBalls)})")
         }
+    }
+}
+
+@Composable
+private fun MatchTeam(team: String, teamLogos: Map<String, String>, modifier: Modifier = Modifier) {
+    val logoUri = teamLogos.entries.firstOrNull { it.key.equals(team, ignoreCase = true) }?.value.orEmpty()
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TeamLogo(team, logoUri, Modifier.size(40.dp))
+        Text(team, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
     }
 }
 
@@ -474,6 +503,7 @@ private fun CreateTeamScreen(busy: Boolean, onCreate: (String) -> Unit, onBack: 
 @Composable
 private fun StandingsScreen(
     tournaments: List<TournamentStandings>, selected: TournamentStandings?, matches: List<MatchPresentation>,
+    teamLogos: Map<String, String>,
     onSelect: (String) -> Unit, onOpen: (Long) -> Unit
 ) {
     if (tournaments.isEmpty()) {
@@ -504,25 +534,60 @@ private fun StandingsScreen(
         style = MaterialTheme.typography.bodySmall)
     Text("Matches", style = MaterialTheme.typography.titleLarge)
     matches.filter { it.match.config.tournament.trim().equals(table.tournament.trim(), ignoreCase = true) }
-        .forEach { MatchCard(it, onOpen) }
+        .forEach { MatchCard(it, teamLogos, onOpen) }
 }
 
 @Composable
-private fun TeamsScreen(teams: List<String>, players: List<PlayerProfile>, onOpen: (String) -> Unit, canEdit: Boolean,
-                        busy: Boolean, onRename: (String, String) -> Unit, onDelete: (String) -> Unit, onCreate: () -> Unit) {
+private fun TeamsScreen(
+    teams: List<String>,
+    players: List<PlayerProfile>,
+    teamLogos: Map<String, String>,
+    logoError: String?,
+    onOpen: (String) -> Unit,
+    canEdit: Boolean,
+    busy: Boolean,
+    onRename: (String, String) -> Unit,
+    onDelete: (String) -> Unit,
+    onCreate: () -> Unit,
+    onSaveLogo: (String, String) -> Unit,
+    onLogoError: (String) -> Unit
+) {
     var editing by remember { mutableStateOf<String?>(null) }
     var pendingDelete by remember { mutableStateOf<String?>(null) }
     var newName by rememberSaveable { mutableStateOf("") }
+    val context = LocalContext.current
+    val logoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val team = editing
+        if (uri != null && team != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+                onSaveLogo(team, uri.toString())
+            } catch (error: SecurityException) {
+                onLogoError("Could not access the selected image: ${error.localizedMessage ?: "permission denied"}")
+            }
+        }
+    }
     Text("Teams", style = MaterialTheme.typography.headlineSmall)
     if (canEdit) Button(enabled = !busy, onClick = onCreate) { Text("Create team") }
+    logoError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     if (teams.isEmpty()) Text("No teams yet.")
     teams.forEach { team ->
         val count = players.count { it.team.trim().equals(team, ignoreCase = true) }
+        val logoUri = teamLogos.entries.firstOrNull { it.key.equals(team, ignoreCase = true) }?.value.orEmpty()
         OutlinedCard(modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth()) {
-                Column(Modifier.fillMaxWidth().clickable { onOpen(team) }.padding(16.dp)) {
+                Row(
+                    Modifier.fillMaxWidth().clickable { onOpen(team) }.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    TeamLogo(team, logoUri, Modifier.size(56.dp))
+                    Column(Modifier.weight(1f)) {
                         Text(team, style = MaterialTheme.typography.titleMedium)
                         Text("$count ${if (count == 1) "player" else "players"}", style = MaterialTheme.typography.bodySmall)
+                    }
                 }
                 if (canEdit) Row(Modifier.padding(start = 8.dp, bottom = 4.dp)) {
                     IconButton(enabled = !busy, onClick = { editing = team; newName = team }) {
@@ -539,6 +604,15 @@ private fun TeamsScreen(teams: List<String>, players: List<PlayerProfile>, onOpe
         AlertDialog(onDismissRequest = { editing = null }, title = { Text("Edit team") },
             text = { Column {
                 OutlinedTextField(newName, { newName = it }, label = { Text("Team name") }, singleLine = true)
+                val currentLogo = teamLogos.entries.firstOrNull { it.key.equals(team, ignoreCase = true) }?.value.orEmpty()
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(enabled = !busy, onClick = {
+                        logoPicker.launch(arrayOf("image/jpeg", "image/png", "image/webp"))
+                    }) { Text(if (currentLogo.isBlank()) "Add logo" else "Change logo") }
+                    if (currentLogo.isNotBlank()) TextButton(enabled = !busy, onClick = {
+                        onSaveLogo(team, "")
+                    }) { Text("Remove logo") }
+                }
                 Text("Player assignments will be updated. Existing matches keep their original team names.",
                     style = MaterialTheme.typography.bodySmall)
             } },
@@ -556,10 +630,78 @@ private fun TeamsScreen(teams: List<String>, players: List<PlayerProfile>, onOpe
 }
 
 @Composable
-private fun TeamDetail(team: String, players: List<PlayerProfile>, canEdit: Boolean, busy: Boolean,
+private fun TeamLogo(team: String, uri: String, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val customImage by produceState<android.graphics.Bitmap?>(initialValue = null, uri) {
+        if (uri.isNotBlank()) {
+            value = withContext(Dispatchers.IO) {
+                try {
+                    loadTeamLogo(context, uri)
+                } catch (error: Exception) {
+                    if (error is CancellationException) throw error
+                    null
+                }
+            }
+        } else {
+            value = null
+        }
+    }
+    val defaultTeam = team.trim().lowercase(java.util.Locale.ROOT)
+        .removePrefix("presidential ").trim()
+    val fallback = when (defaultTeam) {
+        "royals" -> R.drawable.team_logo_royals
+        "phoenix" -> R.drawable.team_logo_phoenix
+        "mavericks" -> R.drawable.team_logo_mavericks
+        "lions" -> R.drawable.team_logo_lions
+        "knights" -> R.drawable.team_logo_knights
+        "kingsmen" -> R.drawable.team_logo_kingsmen
+        "warrior" -> R.drawable.team_logo_warrior
+        else -> null
+    }
+    if (customImage != null) {
+        Image(customImage!!.asImageBitmap(), contentDescription = "$team logo",
+            modifier = modifier, contentScale = ContentScale.Crop)
+    } else if (fallback != null) {
+        Image(painterResource(fallback), contentDescription = "$team logo", modifier = modifier,
+            contentScale = ContentScale.Crop)
+    } else {
+        Surface(modifier = modifier, shape = RoundedCornerShape(8.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+            Box(contentAlignment = Alignment.Center) {
+                Text(team.take(1).uppercase(), style = MaterialTheme.typography.titleLarge)
+            }
+        }
+    }
+}
+
+private fun loadTeamLogo(context: android.content.Context, value: String): android.graphics.Bitmap? {
+    val uri = Uri.parse(value)
+    fun openStream() = if (uri.scheme == "https" || uri.scheme == "http") {
+        java.net.URL(value).openConnection().apply {
+            connectTimeout = 10_000
+            readTimeout = 10_000
+        }.getInputStream()
+    } else {
+        context.contentResolver.openInputStream(uri)
+            ?: error("Could not read team logo.")
+    }
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    openStream().use { BitmapFactory.decodeStream(it, null, bounds) }
+    var sampleSize = 1
+    while (bounds.outWidth / sampleSize > 512 || bounds.outHeight / sampleSize > 512) {
+        sampleSize *= 2
+    }
+    val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+    return openStream().use { BitmapFactory.decodeStream(it, null, options) }
+}
+
+@Composable
+private fun TeamDetail(team: String, teamLogos: Map<String, String>, players: List<PlayerProfile>, canEdit: Boolean, busy: Boolean,
                        onBack: () -> Unit, onAdd: () -> Unit, onRemove: (PlayerProfile) -> Unit, onDelete: () -> Unit) {
     var pendingRemoval by remember { mutableStateOf<PlayerProfile?>(null) }
     var pendingDelete by remember { mutableStateOf(false) }
+    TeamLogo(team, teamLogos.entries.firstOrNull { it.key.equals(team, ignoreCase = true) }?.value.orEmpty(),
+        Modifier.size(144.dp))
     Text(team, style = MaterialTheme.typography.headlineSmall)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(onClick = onBack) { Text("Teams") }
@@ -572,6 +714,7 @@ private fun TeamDetail(team: String, players: List<PlayerProfile>, canEdit: Bool
     players.forEach { player ->
         HorizontalDivider()
         Row(verticalAlignment = Alignment.CenterVertically) {
+            PlayerAvatar(player.name, player.logoUri, Modifier.size(44.dp))
             Column(Modifier.weight(1f)) {
                 Text(player.name, style = MaterialTheme.typography.titleMedium)
                 if (player.role.isNotBlank()) Text(player.role, style = MaterialTheme.typography.bodySmall)
@@ -607,6 +750,7 @@ private fun TeamPlayerPicker(team: String, players: List<PlayerProfile>, busy: B
     candidates.forEach { player ->
         HorizontalDivider()
         Row(verticalAlignment = Alignment.CenterVertically) {
+            PlayerAvatar(player.name, player.logoUri, Modifier.size(40.dp))
             Column(Modifier.weight(1f)) {
                 Text(player.name)
                 if (player.team.isNotBlank()) Text(player.team, style = MaterialTheme.typography.bodySmall)
@@ -637,15 +781,20 @@ private fun PlayerScreen(players: List<PlayerProfile>, hasPlayers: Boolean, sear
     if (players.isEmpty()) Text(if (hasPlayers) "No players match your search." else "No players yet.")
     players.forEach { player ->
         HorizontalDivider()
-        Text(player.name, fontWeight = FontWeight.Bold)
-        val detail = listOf(player.team, player.role).filter { it.isNotBlank() }.joinToString(" · ")
-        if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.bodySmall)
-        if (canEdit) Row {
-            IconButton(enabled = !busy, onClick = { onEdit(player.id) }) {
-                Icon(painterResource(R.drawable.ic_edit), contentDescription = "Edit ${player.name}")
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            PlayerAvatar(player.name, player.logoUri, Modifier.size(52.dp))
+            Column(Modifier.weight(1f)) {
+                Text(player.name, fontWeight = FontWeight.Bold)
+                val detail = listOf(player.team, player.role).filter { it.isNotBlank() }.joinToString(" · ")
+                if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.bodySmall)
             }
-            IconButton(enabled = !busy, onClick = { pendingDelete = player }) {
-                Icon(painterResource(R.drawable.ic_delete), contentDescription = "Delete ${player.name}")
+            if (canEdit) {
+                IconButton(enabled = !busy, onClick = { onEdit(player.id) }) {
+                    Icon(painterResource(R.drawable.ic_edit), contentDescription = "Edit ${player.name}")
+                }
+                IconButton(enabled = !busy, onClick = { pendingDelete = player }) {
+                    Icon(painterResource(R.drawable.ic_delete), contentDescription = "Delete ${player.name}")
+                }
             }
         }
     }
@@ -675,24 +824,89 @@ private fun PlayerEditor(player: PlayerProfile?, onBack: () -> Unit, onSave: (Pl
     val id = player?.id ?: 0L
     var name by rememberSaveable(id) { mutableStateOf(player?.name.orEmpty()) }
     var role by rememberSaveable(id) { mutableStateOf(player?.role.orEmpty()) }
+    var logoUri by rememberSaveable(id) { mutableStateOf(player?.logoUri.orEmpty()) }
+    var photoError by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val logoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+                logoUri = uri.toString()
+                photoError = null
+            } catch (error: SecurityException) {
+                photoError = "Could not access the selected photo: ${error.localizedMessage ?: "permission denied"}"
+            }
+        }
+    }
     Text(if (id == 0L) "Add player" else "Edit player", style = MaterialTheme.typography.headlineSmall)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        PlayerAvatar(name, logoUri, Modifier.size(80.dp))
+        Column {
+            OutlinedButton(enabled = !busy, onClick = {
+                logoPicker.launch(arrayOf("image/jpeg", "image/png", "image/webp"))
+            }) { Text(if (logoUri.isBlank()) "Add player photo" else "Change photo") }
+            if (logoUri.isNotBlank()) TextButton(enabled = !busy, onClick = { logoUri = "" }) {
+                Text("Remove photo")
+            }
+        }
+    }
+    photoError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     OutlinedTextField(name, { name = it }, label = { Text("Name") }, modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !busy)
     if (player?.team?.isNotBlank() == true) Text("Team: ${player.team} (manage in Teams)")
     OutlinedTextField(role, { role = it }, label = { Text("Role (optional)") }, modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !busy)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(onClick = onBack) { Text("Back") }
-        Button(enabled = !busy && name.isNotBlank(), onClick = { onSave(PlayerProfile(id, name, player?.team.orEmpty(), role)) }) {
+        Button(enabled = !busy && name.isNotBlank(), onClick = {
+            onSave(PlayerProfile(id, name, player?.team.orEmpty(), role, logoUri))
+        }) {
             Text(if (id == 0L) "Add player" else "Save player")
+        }
+    }
+}
+
+@Composable
+private fun PlayerAvatar(name: String, uri: String, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val bitmap by produceState<android.graphics.Bitmap?>(initialValue = null, uri) {
+        value = if (uri.isBlank()) null else withContext(Dispatchers.IO) {
+            try {
+                loadTeamLogo(context, uri)
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                null
+            }
+        }
+    }
+    if (bitmap != null) {
+        Image(bitmap!!.asImageBitmap(), contentDescription = "$name photo",
+            modifier = modifier.clip(CircleShape), contentScale = ContentScale.Crop)
+    } else {
+        val initials = name.trim().split(Regex("\\s+")).filter(String::isNotBlank)
+            .take(2).joinToString("") { it.take(1).uppercase() }.ifBlank { "?" }
+        Surface(modifier = modifier, shape = CircleShape,
+            color = MaterialTheme.colorScheme.secondaryContainer) {
+            Box(contentAlignment = Alignment.Center) {
+                Text(initials, style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer)
+            }
         }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MatchScreen(config: MatchConfig, balls: List<Delivery>, state: MatchState, busy: Boolean, canEdit: Boolean, tab: Int,
+private fun MatchScreen(config: MatchConfig, balls: List<Delivery>, state: MatchState, pendingSync: Boolean,
+                        busy: Boolean, canEdit: Boolean, tab: Int,
                         onRecord: (Delivery) -> Unit, onUndo: () -> Unit, onTournament: (String) -> Unit,
                         onEdit: (Delivery, Int, Extra, Dismissal, String) -> Unit) {
     val timeline = remember(config, balls) { MatchTimeline.build(config, balls) }
+    if (pendingSync) {
+        Text("Saved on this device. Waiting to sync with Firestore.",
+            color = MaterialTheme.colorScheme.primary,
+            style = MaterialTheme.typography.bodyMedium)
+    }
     when (tab) {
         1 -> { FullScorecard(state); return }
         2 -> { MatchSquads(config); return }

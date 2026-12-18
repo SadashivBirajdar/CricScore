@@ -1,0 +1,25 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function approvedScorer() {
+      return request.auth != null &&
+        firestore.exists(/databases/(default)/documents/scorers/$(request.auth.uid));
+    }
+
+    match /team-logos/{teamId}/{fileName} {
+      allow read: if true;
+      allow create, update: if approvedScorer() &&
+        request.resource.size <= 5 * 1024 * 1024 &&
+        request.resource.contentType.matches('image/(jpeg|png|webp)');
+      allow delete: if approvedScorer();
+    }
+
+    match /player-logos/{playerId}/{fileName} {
+      allow read: if true;
+      allow create, update: if approvedScorer() &&
+        request.resource.size <= 5 * 1024 * 1024 &&
+        request.resource.contentType.matches('image/(jpeg|png|webp)');
+      allow delete: if approvedScorer();
+    }
+  }
+}

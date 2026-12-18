@@ -88,7 +88,8 @@ The debug demo edits data on that device only. It cannot share scores, manage cl
    ```
 
 4. Create a **Firestore Standard** database.
-5. In **Firebase Authentication**, enable the **Email/Password** sign-in provider.
+5. In **Firebase Storage**, create a bucket if you want scorers to upload team logos.
+6. In **Firebase Authentication**, enable the **Email/Password** sign-in provider.
 
 The build applies the Google Services plugin when the configuration file is present. Use your own Firebase project when running a fork.
 
@@ -96,15 +97,19 @@ The build applies the Google Services plugin when the configuration file is pres
 
 ### 2. Deploy Firestore rules
 
-Publish [`firestore.rules`](firestore.rules) through the Firebase console, or use the Firebase CLI:
+Publish [`firestore.rules`](firestore.rules) and [`storage.rules`](storage.rules) through the Firebase console, or use the Firebase CLI:
 
 ```bash
-firebase deploy --only firestore:rules --project YOUR_PROJECT_ID
+firebase deploy --only firestore:rules,storage --project YOUR_PROJECT_ID
 ```
 
-Deploy the current rules before using online team management, including renaming and deleting teams.
+Deploy the current rules before using online team management, including renaming/deleting teams, custom team logos or player photos, and deferred match sync. Firebase Storage rules allow public reads and restrict image uploads and deletion to approved scorers; uploads must be JPEG, PNG, or WebP and no larger than 5 MB. If you have not created a Storage bucket, deploy only Firestore rules with `firebase deploy --only firestore:rules --project YOUR_PROJECT_ID`.
 
 > Published matches, players, and teams are publicly readable under these rules. Do not upload private information.
+
+The seven bundled team logos are defaults for Royals, Phoenix, Mavericks, Lions, Knights, Kingsmen, and Warrior. An approved scorer can add, replace, or remove a team logo in **Teams → Edit**. Custom logos are stored in Firebase Storage and their references are shared through Firestore; in local demo mode, custom logos are saved only on that device. Other teams can also use custom logos.
+
+Player profiles show an initials placeholder until a scorer adds a photo in the player editor. Custom player photos are stored in Firebase Storage and shared across devices in Firebase builds; in local demo mode, they remain on that device. Photos must be JPEG, PNG, or WebP and no larger than 5 MB.
 
 ### 3. Bootstrap the first administrator
 
@@ -134,7 +139,7 @@ Firestore rules enforce permissions independently of the interface. Only approve
 
 ### Navigation
 
-The bottom navigation provides **Home**, **Matches**, and **Teams**. Home contains shortcuts to **Tournament table**, **Players**, **Stats**, and **Ranking**. Account options are available from the Home toolbar menu.
+The bottom navigation provides **Home**, **Matches**, and **Teams**. Home contains shortcuts to **Points table**, **Players**, **Stats**, and **Ranking**. Account options are available from the Home toolbar menu.
 
 ### Manage teams and players
 
@@ -205,9 +210,9 @@ Older matches retain their original roster-order batting and preset power-over r
 
 ## Standings, statistics, and rankings
 
-### Tournament table
+### Points table
 
-Open **Tournament table** on Home to select a tournament and view its matches and standings. Teams appear once included in a match, even before it finishes.
+Open **Points table** on Home to select a tournament and view its matches and standings. Teams appear once included in a match, even before it finishes.
 
 | Result | Points |
 |---|---|
@@ -266,19 +271,24 @@ Firebase builds display existing cloud data; local profiles are not automaticall
 
 Teams are published by name. Each local player and match is imported once per installation, and retries skip previously imported items. Importing from another device can create duplicates; imports do not deduplicate profiles by name or delete cloud profiles.
 
-The original Room data stays on the device. Later local edits are not synchronized to imported items. Firestore is the source of truth in configured builds; this is **not automatic two-way synchronization**.
+The original Room data stays on the device. Later local edits are not synchronized to imported items. Firestore is the source of truth in configured builds; apart from the deferred match-save queue below, this is **not automatic two-way synchronization**.
 
 ### Connectivity and concurrent scoring
 
-Scorers need an internet connection and current approval to edit. Disconnected viewers may see cached scores with a warning; those scores can be stale.
+Scorers need current approval to edit. Disconnected viewers may see cached scores with a warning; those scores can be stale.
 
 Online transactions apply concurrent deliveries to the latest score when still valid. An action is rejected if the innings, batters, bowling rules, or prior delivery history changed in a way that makes it unsafe. Editing and undo require the same delivery history the scorer saw. Check the latest score before retrying.
 
 Two scorers can still enter the same real-world ball twice. Coordinate who records each delivery.
 
+If saving a match fails because Firestore is temporarily unavailable or its write quota is exhausted, CricScore keeps the latest match snapshot in the device's Room database and marks the match as waiting to sync. Further changes to that match replace its queued snapshot, rather than adding one queued write per delivery. WorkManager retries when the device has network access, including after a daily quota reset. Keep the app installed and sign in with an approved scorer account for the queued match to sync.
+
+When multiple devices have pending versions of the same match, the snapshot with the latest saved timestamp wins and replaces the older version. This is last-write-wins, not a merge: deliveries on the losing version may be discarded. Unsynced match snapshots remain on their originating device until successfully uploaded or superseded by a newer cloud version. This deferred-save queue covers matches only; player, team, and scorer-management writes still require Firestore to accept the operation.
+
 ### Firebase usage and limits
 
 - Each recorded delivery, correction, or undo commits one match-document write.
+- Deferred updates are coalesced to one latest snapshot per match per device, but syncing multiple matches still takes one Firestore document write per match.
 - Creating teams or matches, updating profiles, and importing data use additional writes.
 - Imports use one write per new team and two per new player or match.
 - Public listeners and security-rule checks consume reads.
@@ -313,7 +323,7 @@ app/src/
 | Interface | Jetpack Compose, Material 3 |
 | State and asynchronous work | ViewModel, coroutines, Flow |
 | Local persistence | Room, KSP |
-| Cloud services | Firebase Authentication, Cloud Firestore |
+| Cloud services and retry | Firebase Authentication, Cloud Firestore, WorkManager |
 | Testing | JUnit, coroutine test utilities, AndroidX Test, Espresso |
 | Build | Gradle Kotlin DSL, version catalog |
 
