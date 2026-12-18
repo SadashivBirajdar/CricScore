@@ -16,6 +16,18 @@ CricScore helps you manage teams, score matches, and follow tournament standings
 - **Shared live scores:** Use Firestore to publish matches for viewers without requiring sign-in.
 - **Role-based access:** Administrators approve scorers; signing in alone does not grant editing access.
 
+## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/home.png" width="220" alt="CricScore home screen with recent matches">
+  <img src="docs/screenshots/points-table.png" width="220" alt="Tournament points table and match list">
+  <img src="docs/screenshots/live-scoring.png" width="220" alt="Live match scoring and scorecard">
+</p>
+<p align="center">
+  <img src="docs/screenshots/overs.png" width="220" alt="Match overs and delivery summaries">
+  <img src="docs/screenshots/teams.png" width="220" alt="Teams list with team logos">
+</p>
+
 > CricScore includes custom playing rules and does not implement every Law of Cricket. See [Scoring rules](#scoring-rules) and [Known limitations](#known-limitations) before using it for a competition.
 
 ## Contents
