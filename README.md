@@ -273,7 +273,7 @@ Batters need at least **12 balls faced**; bowlers need at least **six legal ball
 
 On a fresh installation, Room is seeded with **56 players across seven teams**, defined in [`DefaultPlayers.kt`](app/src/main/java/com/sadashiv/cricscore/data/DefaultPlayers.kt), without role tags. Editing or deleting these profiles does not cause them to be re-added on reopening.
 
-Database upgrades retain local matches and profiles and create teams from existing player affiliations without replacing existing teams. Uninstalling the app or clearing its data deletes local matches and profiles.
+This project currently has no Room migration paths. Install fresh to use the current schema; upgrading an app with an older local database requires adding an explicit Room migration first. No destructive fallback is configured. A fresh Firebase-configured install reads cloud matches, players, and teams from Firestore; Firestore data is not affected by reinstalling the app. Uninstalling or clearing app data removes only local data.
 
 Firebase builds display existing cloud data; local profiles are not automatically published or used to replace cloud profiles. To publish local data:
 

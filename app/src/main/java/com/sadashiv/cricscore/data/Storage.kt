@@ -13,8 +13,6 @@ import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Room
 import androidx.room.RoomDatabase
-import androidx.room.migration.Migration
-import androidx.sqlite.db.SupportSQLiteDatabase
 import com.sadashiv.cricscore.domain.*
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -155,38 +153,8 @@ abstract class ScoreDatabase : RoomDatabase() {
 
     companion object {
         @Volatile private var instance: ScoreDatabase? = null
-        private val migrations = ((1..5).map { oldVersion ->
-            object : Migration(oldVersion, 6) {
-                override fun migrate(db: SupportSQLiteDatabase) {
-                    db.execSQL("CREATE TABLE IF NOT EXISTS `teams` (`key` TEXT NOT NULL, `name` TEXT NOT NULL, PRIMARY KEY(`key`))")
-                    db.execSQL("""INSERT OR IGNORE INTO teams (`key`, name)
-                        SELECT LOWER(TRIM(team)), TRIM(team) FROM players WHERE TRIM(team) != ''""")
-                }
-            }
-        } + object : Migration(6, 7) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL("""CREATE TABLE IF NOT EXISTS `pending_cloud_matches` (
-                    `id` INTEGER NOT NULL,
-                    `title` TEXT NOT NULL,
-                    `config` TEXT NOT NULL,
-                    `deliveries` TEXT NOT NULL,
-                    `createdAt` INTEGER NOT NULL,
-                    `revision` INTEGER NOT NULL,
-                    `updatedAt` INTEGER NOT NULL,
-                    PRIMARY KEY(`id`))""")
-            }
-        } + object : Migration(7, 8) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL("ALTER TABLE `teams` ADD COLUMN `logoUri` TEXT NOT NULL DEFAULT ''")
-            }
-        } + object : Migration(8, 9) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL("ALTER TABLE `players` ADD COLUMN `logoUri` TEXT NOT NULL DEFAULT ''")
-            }
-        }).toTypedArray()
         fun build(context: Context, name: String): ScoreDatabase =
             Room.databaseBuilder(context.applicationContext, ScoreDatabase::class.java, name)
-                .addMigrations(*migrations)
                 .addCallback(DefaultPlayers.onCreate)
                 .build()
 

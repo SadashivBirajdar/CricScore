@@ -1,9 +1,9 @@
 package com.sadashiv.cricscore
 
-import android.database.sqlite.SQLiteDatabase
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.sadashiv.cricscore.data.RoomScoreRepository
+import com.sadashiv.cricscore.data.PendingMatchEntity
 import com.sadashiv.cricscore.data.ScoreDatabase
 import com.sadashiv.cricscore.data.toPendingMatch
 import com.sadashiv.cricscore.data.toSavedMatch
@@ -53,44 +53,6 @@ class RoomScoreRepositoryTest {
         } finally {
             database.close()
             context.deleteDatabase(name)
-        }
-    }
-
-    @Test fun oldDatabasesPreserveMatchesPlayersAndExistingEmptyTeams() = runBlocking {
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
-        for ((version, hasTeams) in (1..5).map { it to false } + (2 to true) + (6 to true)) {
-            val name = "score-test-${UUID.randomUUID()}.db"
-            val path = context.getDatabasePath(name)
-            path.parentFile!!.mkdirs()
-            val old = SQLiteDatabase.openOrCreateDatabase(path, null)
-            old.execSQL("CREATE TABLE matches (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, title TEXT NOT NULL, config TEXT NOT NULL, deliveries TEXT NOT NULL, createdAt INTEGER NOT NULL)")
-            old.execSQL("CREATE TABLE players (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, name TEXT NOT NULL, team TEXT NOT NULL, role TEXT NOT NULL)")
-            if (hasTeams) {
-                old.execSQL("CREATE TABLE teams (`key` TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL)")
-                old.execSQL("INSERT INTO teams VALUES ('empty', 'Empty')")
-                if (version == 6) old.execSQL("INSERT INTO teams VALUES ('lions', 'Lions')")
-            }
-            val config = """{"team1":"A","team2":"B","players1":["A1","A2"],"players2":["B1","B2"],"overs":2,"powerOvers":[]}"""
-            val deliveries = """[{"innings":0,"runs":1,"extra":"NONE","dismissal":"NONE","dismissed":"","bowler":"B1"}]"""
-            old.execSQL("INSERT INTO matches VALUES (1, 'A vs B', ?, ?, 123)", arrayOf(config, deliveries))
-            old.execSQL("INSERT INTO players VALUES (1, 'Alice', 'Lions', 'Captain')")
-            old.execSQL("INSERT INTO players VALUES (2, 'Bob', '', '')")
-            old.version = version
-            old.close()
-            val database = ScoreDatabase.build(context, name)
-            try {
-                val repo = RoomScoreRepository(database.scores())
-                assertEquals(2, repo.players().first().size)
-                assertEquals(PlayerProfile(1, "Alice", "Lions", "Captain"), repo.players().first().first { it.id == 1L })
-                assertEquals("A vs B", repo.matches().first().single().title)
-                assertEquals(123L, repo.matches().first().single().createdAt)
-                assertEquals(1, repo.matches().first().single().deliveries.single().runs)
-                assertTrue(repo.teams().first().contains("Lions"))
-                if (hasTeams) assertTrue(repo.teams().first().contains("Empty"))
-            } finally {
-                database.close()
-                context.deleteDatabase(name)
-            }
         }
     }
 

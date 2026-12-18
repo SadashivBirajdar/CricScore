@@ -46,17 +46,19 @@ internal object DefaultPlayers {
     )
 
     val onCreate = object : RoomDatabase.Callback() {
-        override fun onCreate(db: SupportSQLiteDatabase) {
-            teams.forEach { (team, names) ->
-                db.execSQL("INSERT INTO teams (`key`, name) VALUES (?, ?)",
-                    arrayOf(team.lowercase(java.util.Locale.ROOT), team))
-                names.forEach { name ->
-                    db.execSQL("INSERT INTO players (name, team, role) VALUES (?, ?, '')", arrayOf(name, team))
-                }
-            }
-            additionalPlayers.forEach { (team, name) ->
+        override fun onCreate(db: SupportSQLiteDatabase) = seed(db)
+    }
+
+    private fun seed(db: SupportSQLiteDatabase) {
+        teams.forEach { (team, names) ->
+            db.execSQL("INSERT INTO teams (`key`, name) VALUES (?, ?)",
+                arrayOf(team.lowercase(java.util.Locale.ROOT), team))
+            names.forEach { name ->
                 db.execSQL("INSERT INTO players (name, team, role) VALUES (?, ?, '')", arrayOf(name, team))
             }
+        }
+        additionalPlayers.forEach { (team, name) ->
+            db.execSQL("INSERT INTO players (name, team, role) VALUES (?, ?, '')", arrayOf(name, team))
         }
     }
 }
