@@ -1,0 +1,87 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function admin() {
+      return request.auth != null &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+    function scorer() {
+      return request.auth != null &&
+        exists(/databases/$(database)/documents/scorers/$(request.auth.uid));
+    }
+    function matchData(d) {
+      return d.keys().hasOnly(['title', 'config', 'deliveries', 'createdAt', 'revision']) &&
+        d.title is string && d.title.size() <= 300 &&
+        d.config is string && d.config.size() <= 30000 &&
+        d.deliveries is string && d.deliveries.size() <= 800000 &&
+        d.createdAt is int && d.revision is int;
+    }
+    match /matches/{id} {
+      allow read: if true;
+      allow create: if scorer() && id.matches('^[1-9][0-9]{0,17}$') &&
+        matchData(request.resource.data) && request.resource.data.revision == 1;
+      allow update: if scorer() && matchData(request.resource.data) &&
+        request.resource.data.revision == resource.data.revision + 1 &&
+        request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if false;
+    }
+    match /players/{id} {
+      allow read: if true;
+      allow create, update: if scorer() &&
+        id.matches('^[1-9][0-9]{0,17}$') &&
+        request.resource.data.keys().hasOnly(['name', 'team', 'role']) &&
+        request.resource.data.name is string && request.resource.data.name.size() > 0 &&
+        request.resource.data.name.size() <= 200 &&
+        request.resource.data.team is string && request.resource.data.team.size() <= 200 &&
+        request.resource.data.role is string && request.resource.data.role.size() <= 200;
+      allow delete: if scorer();
+    }
+    match /teams/{id} {
+      allow read: if true;
+      allow create: if scorer() && id.matches('^[0-9a-f]{64}$') &&
+        request.resource.data.keys().hasOnly(['name', 'revision']) &&
+        request.resource.data.name is string && request.resource.data.name.size() > 0 &&
+        request.resource.data.name.size() <= 200 &&
+        (!('revision' in request.resource.data) || request.resource.data.revision is int);
+      allow delete: if scorer();
+      allow update: if scorer() &&
+        request.resource.data.keys().hasOnly(['name', 'revision']) &&
+        request.resource.data.name is string && request.resource.data.name.size() > 0 &&
+        request.resource.data.name.size() <= 200 && request.resource.data.revision is int;
+    }
+    match /scorers/{uid} {
+      allow get: if admin() || (request.auth != null && request.auth.uid == uid);
+      allow list: if admin();
+      allow create: if admin() &&
+        request.resource.data.keys().hasOnly(['email']) &&
+        request.resource.data.email is string &&
+        exists(/databases/$(database)/documents/scorerRequests/$(uid)) &&
+        request.resource.data.email == get(/databases/$(database)/documents/scorerRequests/$(uid)).data.email;
+      allow delete: if admin();
+      allow update: if false;
+    }
+    match /admins/{uid} {
+      allow get: if request.auth != null && request.auth.uid == uid;
+      allow list, write: if false;
+    }
+    match /scorerRequests/{uid} {
+      allow get: if admin() || (request.auth != null && request.auth.uid == uid);
+      allow list: if admin();
+      allow create: if request.auth != null && request.auth.uid == uid &&
+        request.auth.token.email_verified == true &&
+        request.resource.data.keys().hasOnly(['email']) &&
+        request.resource.data.email is string &&
+        request.resource.data.email == request.auth.token.email &&
+        request.resource.data.email.size() <= 320 &&
+        !exists(/databases/$(database)/documents/scorers/$(uid));
+      allow delete: if admin();
+      allow update: if false;
+    }
+    match /imports/{installation}/items/{item} {
+      allow read: if scorer();
+      allow create: if scorer() && request.resource.data.keys().hasOnly(['target']) &&
+        request.resource.data.target is string && request.resource.data.target.matches('^[1-9][0-9]{0,17}$');
+      allow update, delete: if false;
+    }
+  }
+}

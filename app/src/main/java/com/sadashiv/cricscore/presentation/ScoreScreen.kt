@@ -1,0 +1,1094 @@
+package com.sadashiv.cricscore.presentation
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.sadashiv.cricscore.R
+import com.sadashiv.cricscore.domain.*
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ScoreApp(viewModel: ScoreViewModel) {
+    val ui by viewModel.state.collectAsStateWithLifecycle()
+    val canEdit = (ui.cloudEnabled || ui.demoEnabled) && ui.approved
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(viewModel) {
+        viewModel.events.collect { snackbar.showSnackbar(it) }
+    }
+    val backScreen = when (ui.screen) {
+            Screen.MATCH -> Screen.MATCHES
+            Screen.SETUP -> Screen.MATCHES
+            Screen.PLAYER_EDITOR -> Screen.PLAYERS
+            Screen.TEAM_DETAIL -> Screen.TEAMS
+            Screen.TEAM_CREATE -> Screen.TEAMS
+            Screen.TEAM_ADD_PLAYER -> Screen.TEAM_DETAIL
+            Screen.ADMIN -> Screen.ACCOUNT
+            else -> Screen.HOME
+    }
+    BackHandler(enabled = ui.screen != Screen.HOME) {
+        viewModel.navigate(backScreen)
+    }
+    var matchTab by rememberSaveable(ui.selectedId) { mutableIntStateOf(0) }
+    val tabs = listOf(
+        Triple(Screen.HOME, "Home", R.drawable.ic_nav_home),
+        Triple(Screen.MATCHES, "Matches", R.drawable.ic_nav_matches),
+        Triple(Screen.TEAMS, "Teams", R.drawable.ic_nav_teams)
+    )
+    val scrollState = key(ui.screen, if (ui.screen == Screen.MATCH) matchTab else 0) { rememberScrollState() }
+    Scaffold(snackbarHost = { SnackbarHost(snackbar) }, topBar = {
+        Column {
+            TopAppBar(title = {
+                if (ui.screen == Screen.HOME) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        CricketLogo(38, decorative = true)
+                        Text("CricScore", fontWeight = FontWeight.Bold)
+                    }
+                } else {
+                    val title = when (ui.screen) {
+                        Screen.MATCH -> ui.selected?.let { "${it.match.config.team1} vs ${it.match.config.team2}" } ?: "Match"
+                        Screen.MATCHES -> "Matches"
+                        Screen.SETUP -> "New match"
+                        Screen.PLAYERS -> "Players"
+                        Screen.PLAYER_EDITOR -> if (ui.editingPlayerId == 0L) "Add player" else "Edit player"
+                        Screen.TEAMS -> "Teams"
+                        Screen.TEAM_CREATE -> "New team"
+                        Screen.TEAM_DETAIL -> ui.selectedTeam
+                        Screen.TEAM_ADD_PLAYER -> "Add player to ${ui.selectedTeam}"
+                        Screen.STATS -> "Stats"
+                        Screen.RANKING -> "Ranking"
+                        Screen.STANDINGS -> "Tournament table"
+                        Screen.ACCOUNT -> "Scorer / admin login"
+                        Screen.ADMIN -> "Manage scorers"
+                        Screen.HOME -> "CricScore"
+                    }
+                    ToolbarTitle(title)
+                }
+            }, navigationIcon = {
+                if (ui.screen != Screen.HOME) IconButton(onClick = { viewModel.navigate(backScreen) }) {
+                    Icon(painterResource(R.drawable.ic_back), contentDescription = "Back")
+                }
+            }, actions = {
+                if (canEdit && ui.screen == Screen.PLAYERS) IconButton(enabled = !ui.busy && ui.loadError == null,
+                    onClick = { viewModel.openPlayerEditor() }) {
+                        Icon(painterResource(R.drawable.ic_add), contentDescription = "Add player")
+                }
+                if (ui.screen == Screen.HOME) {
+                    var menu by remember { mutableStateOf(false) }
+                    Box {
+                    IconButton(onClick = { menu = true }) { Icon(painterResource(R.drawable.ic_more), contentDescription = "More options") }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(text = { Text("Scorer / admin login") },
+                            onClick = { menu = false; viewModel.navigate(Screen.ACCOUNT) })
+                        if (ui.admin && ui.cloudEnabled) DropdownMenuItem(text = { Text("Manage scorers") },
+                            onClick = { menu = false; viewModel.navigate(Screen.ADMIN) })
+                    }
+                    }
+                }
+            }, colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh))
+            if (ui.screen == Screen.MATCH && ui.selected != null) {
+                val labels = listOf("Live", "Scorecard", "Squads", "Overs")
+                PrimaryScrollableTabRow(selectedTabIndex = matchTab, edgePadding = 0.dp,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                    labels.forEachIndexed { index, label ->
+                        Tab(selected = matchTab == index, onClick = { matchTab = index },
+                            text = { Text(label, maxLines = 1, softWrap = false) })
+                    }
+                }
+            }
+        }
+    }, bottomBar = {
+        NavigationBar {
+            tabs.forEach { (screen, label, icon) ->
+                val activeScreen = when (ui.screen) {
+                    Screen.MATCH -> Screen.MATCHES
+                    Screen.SETUP -> Screen.MATCHES
+                    Screen.PLAYER_EDITOR -> Screen.PLAYERS
+                    Screen.TEAM_CREATE, Screen.TEAM_DETAIL, Screen.TEAM_ADD_PLAYER -> Screen.TEAMS
+                    else -> ui.screen
+                }
+                NavigationBarItem(selected = activeScreen == screen, onClick = { viewModel.navigate(screen) },
+                    icon = { Icon(painterResource(icon), contentDescription = null) },
+                    label = { Text(label) })
+            }
+        }
+    }) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding).verticalScroll(scrollState).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (ui.loadError != null) {
+                Text(ui.loadError!!, color = MaterialTheme.colorScheme.error)
+            }
+            if (ui.cloudEnabled && ui.fromCache == true) {
+                Text("Offline or connecting: showing cached scores, which may be out of date.",
+                    color = MaterialTheme.colorScheme.error)
+            }
+            when (ui.screen) {
+                Screen.HOME -> {
+                    Text(when {
+                        ui.demoEnabled -> "Local demo · scores are not shared"
+                        ui.cloudEnabled -> "Live cricket scoring"
+                        else -> "Local scores · Firebase not configured · view only"
+                    },
+                    style = MaterialTheme.typography.titleMedium)
+                    OutlinedButton(onClick = { viewModel.navigate(Screen.ACCOUNT) }) {
+                    Text(if (ui.email == null) "Login as scorer or admin" else "Account and scorer access")
+                    }
+                    if (canEdit) Button(enabled = ui.loadError == null, onClick = { viewModel.navigate(Screen.SETUP) }) { Text("New match") }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        HomeNavigationCard("Tournament table", R.drawable.ic_nav_matches, Modifier.weight(1f)) {
+                            viewModel.navigate(Screen.STANDINGS)
+                        }
+                        HomeNavigationCard("Players", R.drawable.ic_nav_players, Modifier.weight(1f)) {
+                            viewModel.navigate(Screen.PLAYERS)
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        HomeNavigationCard("Stats", R.drawable.ic_nav_stats, Modifier.weight(1f)) {
+                            viewModel.navigate(Screen.STATS)
+                        }
+                        HomeNavigationCard("Ranking", R.drawable.ic_nav_ranking, Modifier.weight(1f)) {
+                            viewModel.navigate(Screen.RANKING)
+                        }
+                    }
+                    Text("Recent matches", style = MaterialTheme.typography.titleLarge)
+                    if (ui.loading) Text("Loading matches...")
+                    else if (ui.matches.isEmpty() && ui.loadError == null)
+                        Text(if (canEdit) "No matches yet. Start one to begin scoring." else "No matches available yet.")
+                    ui.matches.take(3).forEach { MatchCard(it, viewModel::openMatch) }
+                }
+                Screen.MATCHES -> {
+                    Text("Matches", style = MaterialTheme.typography.headlineSmall)
+                    if (canEdit) Button(enabled = ui.loadError == null, onClick = { viewModel.navigate(Screen.SETUP) }) { Text("New match") }
+                    if (ui.loading) Text("Loading matches...")
+                    else if (ui.matches.isEmpty() && ui.loadError == null) Text("No matches yet.")
+                    ui.matches.forEach { MatchCard(it, viewModel::openMatch) }
+                }
+                Screen.STATS, Screen.RANKING -> TournamentScreen(ui.tournaments, ui.tournament,
+                    ranking = ui.screen == Screen.RANKING, onSelect = viewModel::selectTournament)
+                Screen.STANDINGS -> StandingsScreen(ui.standings, ui.standing, ui.matches,
+                    viewModel::selectTournament, viewModel::openMatch)
+                Screen.SETUP -> if (canEdit) {
+                    SetupScreen(ui.players, ui.teams, ui.tournaments.map { it.tournament }, onBack = { viewModel.navigate(Screen.HOME) },
+                        onCreate = viewModel::createTeamMatch, busy = ui.busy || ui.loadError != null)
+                } else Text("Scorer access is required.")
+                Screen.PLAYERS -> PlayerScreen(ui.filteredPlayers, hasPlayers = ui.players.isNotEmpty(),
+                    search = ui.playerSearch, onSearch = viewModel::searchPlayers,
+                    onEdit = viewModel::openPlayerEditor, onDelete = viewModel::deletePlayer,
+                    busy = ui.busy || ui.loadError != null, canEdit = canEdit)
+                Screen.TEAMS -> TeamsScreen(ui.teams, ui.players, viewModel::openTeam, canEdit,
+                    busy = ui.busy || ui.loadError != null, onRename = viewModel::renameTeam,
+                    onDelete = viewModel::deleteTeam, onCreate = { viewModel.navigate(Screen.TEAM_CREATE) })
+                Screen.TEAM_CREATE -> if (canEdit) {
+                    CreateTeamScreen(ui.busy || ui.loadError != null, viewModel::createTeam) {
+                        viewModel.navigate(Screen.TEAMS)
+                    }
+                } else Text("Scorer access is required.")
+                Screen.TEAM_DETAIL -> TeamDetail(ui.selectedTeam, ui.teamPlayers, canEdit,
+                    busy = ui.busy || ui.loadError != null,
+                    onBack = { viewModel.navigate(Screen.TEAMS) },
+                    onAdd = { viewModel.navigate(Screen.TEAM_ADD_PLAYER) },
+                    onRemove = { viewModel.removePlayerFromTeam(it.id, ui.selectedTeam) },
+                    onDelete = { viewModel.deleteTeam(ui.selectedTeam) })
+                Screen.TEAM_ADD_PLAYER -> if (canEdit) {
+                    TeamPlayerPicker(ui.selectedTeam, ui.players, ui.busy || ui.loadError != null,
+                        onBack = { viewModel.navigate(Screen.TEAM_DETAIL) },
+                        onAssign = { viewModel.assignPlayerToTeam(it.id, ui.selectedTeam, it.team) })
+                } else {
+                    Text("Scorer access is required.")
+                    OutlinedButton(onClick = { viewModel.navigate(Screen.TEAM_DETAIL) }) { Text("Back to team") }
+                }
+                Screen.ADMIN -> if (ui.admin) {
+                    AdminScreen(ui, onApprove = viewModel::approveScorer, onReject = viewModel::rejectScorer,
+                        onRevoke = viewModel::revokeScorer, onBack = { viewModel.navigate(Screen.HOME) })
+                } else {
+                    Text("Admin access is required.")
+                    OutlinedButton(onClick = { viewModel.navigate(Screen.HOME) }) { Text("Back") }
+                }
+                Screen.ACCOUNT -> if (ui.cloudEnabled || ui.demoEnabled) AccountSection(ui, viewModel)
+                    else Text("Firebase is not configured. Existing local scores remain available to view. Scorer and admin sign-in require a configured Firebase project.")
+                Screen.PLAYER_EDITOR -> {
+                    val player = ui.players.firstOrNull { it.id == ui.editingPlayerId }
+                    if (!canEdit) {
+                        Text("Scorer access is required.")
+                        OutlinedButton(onClick = { viewModel.navigate(Screen.PLAYERS) }) { Text("Back to players") }
+                    } else if (ui.editingPlayerId != 0L && player == null) {
+                        Text("Player is no longer available.")
+                        OutlinedButton(onClick = { viewModel.navigate(Screen.PLAYERS) }) { Text("Back to players") }
+                    } else {
+                        PlayerEditor(player, onBack = { viewModel.navigate(Screen.PLAYERS) },
+                            onSave = viewModel::savePlayerFromEditor,
+                            busy = ui.busy || ui.loadError != null || !canEdit)
+                    }
+                }
+                Screen.MATCH -> if (ui.selected == null) {
+                    Text("Loading match...")
+                } else {
+                    val selected = ui.selected!!
+                    MatchScreen(selected.match.config, selected.match.deliveries, selected.score,
+                        ui.busy || ui.loadError != null, canEdit, matchTab,
+                        onRecord = viewModel::recordDelivery, onUndo = viewModel::undo,
+                        onTournament = viewModel::assignTournament, onEdit = viewModel::editLastDelivery)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeNavigationCard(title: String, icon: Int, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    ElevatedCard(onClick = onClick, modifier = modifier) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(painterResource(icon), contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Text(title, style = MaterialTheme.typography.titleMedium)
+        }
+    }
+}
+
+@Composable
+private fun ToolbarTitle(title: String) {
+    var fontSize by remember(title) { mutableIntStateOf(20) }
+    Text(title, fontSize = fontSize.sp, lineHeight = (fontSize + 2).sp, fontWeight = FontWeight.SemiBold,
+        maxLines = if (fontSize > 14) 1 else 2, overflow = TextOverflow.Ellipsis,
+        onTextLayout = { if (it.hasVisualOverflow && fontSize > 14) fontSize-- })
+}
+
+@Composable
+private fun AccountSection(ui: ScoreUiState, viewModel: ScoreViewModel) {
+    var email by rememberSaveable { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    if (ui.demoEnabled) Text("Local debug demo only. This login does not grant Firebase access or approve other scorers.",
+        color = MaterialTheme.colorScheme.primary)
+    if (ui.email == null) {
+        Text("View scores without signing in, or sign in to your account.", style = MaterialTheme.typography.titleSmall)
+        OutlinedTextField(email, { email = it }, label = { Text("Email") }, singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email), modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(password, { password = it }, label = { Text("Password") }, singleLine = true,
+            visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(enabled = !ui.accountBusy, onClick = { viewModel.signIn(email, password); password = "" }) { Text("Sign in") }
+            if (!ui.demoEnabled) OutlinedButton(enabled = !ui.accountBusy, onClick = { viewModel.register(email, password); password = "" }) { Text("Create account") }
+        }
+        if (!ui.demoEnabled) TextButton(enabled = !ui.accountBusy, onClick = { viewModel.resetPassword(email) }) { Text("Forgot password?") }
+    } else {
+        Text("${ui.email} · ${if (ui.admin) "Admin" else if (ui.approved) "Approved scorer" else "Viewer"}")
+        OutlinedButton(onClick = viewModel::signOut) { Text("Sign out") }
+        if (ui.admin && !ui.demoEnabled) OutlinedButton(onClick = { viewModel.navigate(Screen.ADMIN) }) { Text("Manage scorers") }
+        if (!ui.approved) {
+            Text(if (ui.requestPending) "Scorer request pending admin approval." else "View only. Verify your email to request scorer access.")
+            if (!ui.requestPending) {
+                OutlinedButton(enabled = !ui.accountBusy, onClick = viewModel::requestScorer) { Text("Request scorer access") }
+                TextButton(enabled = !ui.accountBusy, onClick = viewModel::resendVerification) { Text("Resend verification email") }
+            }
+        }
+        if (ui.approved && !ui.demoEnabled) {
+            OutlinedButton(enabled = !ui.busy, onClick = viewModel::importLocal) { Text("Import local data") }
+            Text("Publishes local players and matches. Each local item is imported once from this installation.",
+                style = MaterialTheme.typography.bodySmall)
+        }
+    }
+    ui.accessMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+}
+
+@Composable
+private fun AdminScreen(ui: ScoreUiState, onApprove: (String) -> Unit, onReject: (String) -> Unit,
+                        onRevoke: (String) -> Unit, onBack: () -> Unit) {
+    var pendingRevoke by remember { mutableStateOf<ScorerAccount?>(null) }
+    Text("Manage scorers", style = MaterialTheme.typography.headlineSmall)
+    OutlinedButton(onClick = onBack) { Text("Back") }
+    ui.adminError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    Text("Scorer requests", style = MaterialTheme.typography.titleMedium)
+    if (ui.scorerRequests.isEmpty() && ui.adminError == null) Text("No pending requests.")
+    ui.scorerRequests.forEach { account ->
+        Text(account.email)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(enabled = !ui.accountBusy, onClick = { onApprove(account.uid) }) { Text("Approve") }
+            OutlinedButton(enabled = !ui.accountBusy, onClick = { onReject(account.uid) }) { Text("Reject") }
+        }
+    }
+    Text("Approved scorers", style = MaterialTheme.typography.titleMedium)
+    if (ui.approvedScorers.isEmpty() && ui.adminError == null) Text("No approved scorers.")
+    ui.approvedScorers.forEach { account ->
+        Text(account.email)
+        OutlinedButton(enabled = !ui.accountBusy, onClick = { pendingRevoke = account }) { Text("Revoke") }
+    }
+    pendingRevoke?.let { account ->
+        AlertDialog(onDismissRequest = { pendingRevoke = null }, title = { Text("Revoke scorer access?") },
+            text = { Text("${account.email} will no longer be able to edit scores.") },
+            confirmButton = {
+                TextButton(enabled = !ui.accountBusy, onClick = { onRevoke(account.uid); pendingRevoke = null }) { Text("Revoke") }
+            }, dismissButton = { TextButton(onClick = { pendingRevoke = null }) { Text("Cancel") } })
+    }
+}
+
+@Composable
+internal fun CricketLogo(size: Int, decorative: Boolean = false) {
+    Surface(modifier = Modifier.size(size.dp), shape = RoundedCornerShape(20),
+        color = Color(0xFF103E36)) {
+        Image(painter = painterResource(R.drawable.cricket),
+            contentDescription = if (decorative) null else stringResource(R.string.cricket_logo_description),
+            modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+    }
+}
+
+@Composable
+private fun MatchCard(item: MatchPresentation, onOpen: (Long) -> Unit) {
+    val match = item.match
+    OutlinedCard(onClick = { onOpen(match.id) }, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp)) {
+            Text(match.title, style = MaterialTheme.typography.titleMedium)
+            Text(match.config.tournament, style = MaterialTheme.typography.bodySmall)
+            val score = item.score
+            Text(score.result ?: "${score.current.team} ${score.current.runs}/${score.current.wickets} (${Cricket.overs(score.current.legalBalls)})")
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SetupScreen(players: List<PlayerProfile>, teams: List<String>, tournaments: List<String>, onBack: () -> Unit,
+                        onCreate: (String, String, String, List<Long>, List<Long>, String, String, Boolean) -> Unit,
+                        busy: Boolean) {
+    var team1 by rememberSaveable { mutableStateOf("") }
+    var team2 by rememberSaveable { mutableStateOf("") }
+    var roster1 by rememberSaveable { mutableStateOf(listOf<Long>()) }
+    var roster2 by rememberSaveable { mutableStateOf(listOf<Long>()) }
+    var overs by rememberSaveable { mutableStateOf("20") }
+    var tournament by rememberSaveable { mutableStateOf("") }
+    var team2First by rememberSaveable { mutableStateOf(false) }
+    var playerCount by rememberSaveable { mutableStateOf("8") }
+    val count = playerCount.toIntOrNull()
+    val candidates1 = players.filter { team1.isNotEmpty() && it.team.trim().equals(team1, true) }
+    val candidates2 = players.filter { team2.isNotEmpty() && it.team.trim().equals(team2, true) }
+    Text("New match", style = MaterialTheme.typography.headlineSmall)
+    OutlinedTextField(tournament, { tournament = it }, label = { Text("Tournament (optional)") },
+        supportingText = { Text("Leave blank for Unassigned, or select an existing tournament.") },
+        modifier = Modifier.fillMaxWidth(), singleLine = true)
+    if (tournaments.isNotEmpty()) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            tournaments.forEach { name ->
+                FilterChip(selected = tournament.equals(name, ignoreCase = true), onClick = { tournament = name }, label = { Text(name) })
+            }
+        }
+    }
+    TeamSelector(team1, { team1 = it; roster1 = emptyList() }, "Team 1", teams, !busy)
+    TeamSelector(team2, { team2 = it; roster2 = emptyList() }, "Team 2", teams, !busy)
+    if (teams.isEmpty()) Text("Create teams and add players in the Teams tab.")
+    OutlinedTextField(playerCount, { playerCount = it }, label = { Text("Players per team (2–11)") },
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
+    Text("Batting first")
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(selected = !team2First, onClick = { team2First = false }, label = { Text(team1.ifBlank { "Team 1" }) })
+        FilterChip(selected = team2First, onClick = { team2First = true }, label = { Text(team2.ifBlank { "Team 2" }) })
+    }
+    if (count != null && count in 2..11) {
+        MatchRosterPicker(team1, candidates1, count, roster1, !busy) { roster1 = it }
+        MatchRosterPicker(team2, candidates2, count, roster2, !busy) { roster2 = it }
+    }
+    OutlinedTextField(overs, { overs = it }, label = { Text("Overs per innings (1–50)") },
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
+    Text("Choose power overs at the start of each over in each innings.")
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = onBack) { Text("Back") }
+        Button(enabled = !busy, onClick = {
+            onCreate(team1, team2, playerCount, roster1, roster2, overs, tournament, team2First)
+        }) { Text("Start match") }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TeamSelector(value: String, onChange: (String) -> Unit, label: String, teams: List<String>, enabled: Boolean) {
+    var expanded by remember { mutableStateOf(false) }
+    ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it && enabled && teams.isNotEmpty() }) {
+        OutlinedTextField(value, {}, label = { Text(label) }, singleLine = true, enabled = enabled, readOnly = true,
+            modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable, enabled),
+            trailingIcon = {
+                if (teams.isNotEmpty()) ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded)
+            })
+        ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            teams.forEach { team ->
+                DropdownMenuItem(text = { Text(team) }, onClick = { onChange(team); expanded = false })
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MatchRosterPicker(team: String, players: List<PlayerProfile>, count: Int, selected: List<Long>,
+                              enabled: Boolean, onSelect: (List<Long>) -> Unit) {
+    if (team.isBlank()) return
+    when {
+        players.size < count -> Text("$team has ${players.size} players; add ${count - players.size} in Teams.")
+        players.size == count -> Text("$team: all $count registered players will play.")
+        else -> {
+            Text("$team: select $count playing members (${selected.count { id -> players.any { it.id == id } }}/$count)")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                players.forEach { player ->
+                    val chosen = player.id in selected
+                    FilterChip(selected = chosen,
+                        enabled = enabled && (chosen || selected.count { id -> players.any { it.id == id } } < count),
+                        onClick = {
+                            val valid = selected.filter { id -> players.any { it.id == id } }
+                            onSelect(if (chosen) valid - player.id else valid + player.id)
+                        }, label = { Text(player.name) })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CreateTeamScreen(busy: Boolean, onCreate: (String) -> Unit, onBack: () -> Unit) {
+    var name by rememberSaveable { mutableStateOf("") }
+    Text("Create team", style = MaterialTheme.typography.headlineSmall)
+    OutlinedTextField(name, { name = it }, label = { Text("Team name") },
+        modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !busy)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = onBack) { Text("Back") }
+        Button(enabled = !busy && name.isNotBlank(), onClick = { onCreate(name) }) { Text("Create team") }
+    }
+}
+
+@Composable
+private fun StandingsScreen(
+    tournaments: List<TournamentStandings>, selected: TournamentStandings?, matches: List<MatchPresentation>,
+    onSelect: (String) -> Unit, onOpen: (Long) -> Unit
+) {
+    if (tournaments.isEmpty()) {
+        Text("No tournaments yet.")
+        return
+    }
+    val table = selected ?: tournaments.first()
+    TeamSelector(table.tournament, onSelect, "Tournament", tournaments.map { it.tournament }, true)
+    Text("Standings", style = MaterialTheme.typography.titleLarge)
+    Column(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+        Row {
+            Text("Team", Modifier.width(150.dp), fontWeight = FontWeight.Bold)
+            listOf("P", "W", "L", "T", "Pts", "NRR").forEachIndexed { index, label ->
+                Text(label, Modifier.width(if (index == 5) 80.dp else 42.dp), fontWeight = FontWeight.Bold)
+            }
+        }
+        table.teams.forEach { team ->
+            HorizontalDivider()
+            Row(Modifier.padding(vertical = 8.dp)) {
+                Text(team.team, Modifier.width(150.dp))
+                val nrr = team.netRunRate?.let { String.format(java.util.Locale.ROOT, "%+.3f", it) } ?: "—"
+                listOf("${team.played}", "${team.won}", "${team.lost}", "${team.tied}", "${team.points}", nrr)
+                    .forEachIndexed { index, value -> Text(value, Modifier.width(if (index == 5) 80.dp else 42.dp)) }
+            }
+        }
+    }
+    Text("Win 2 points · Tie 1 point · Loss 0 points. NRR uses legal balls; all-out innings use the full scheduled overs.",
+        style = MaterialTheme.typography.bodySmall)
+    Text("Matches", style = MaterialTheme.typography.titleLarge)
+    matches.filter { it.match.config.tournament.trim().equals(table.tournament.trim(), ignoreCase = true) }
+        .forEach { MatchCard(it, onOpen) }
+}
+
+@Composable
+private fun TeamsScreen(teams: List<String>, players: List<PlayerProfile>, onOpen: (String) -> Unit, canEdit: Boolean,
+                        busy: Boolean, onRename: (String, String) -> Unit, onDelete: (String) -> Unit, onCreate: () -> Unit) {
+    var editing by remember { mutableStateOf<String?>(null) }
+    var pendingDelete by remember { mutableStateOf<String?>(null) }
+    var newName by rememberSaveable { mutableStateOf("") }
+    Text("Teams", style = MaterialTheme.typography.headlineSmall)
+    if (canEdit) Button(enabled = !busy, onClick = onCreate) { Text("Create team") }
+    if (teams.isEmpty()) Text("No teams yet.")
+    teams.forEach { team ->
+        val count = players.count { it.team.trim().equals(team, ignoreCase = true) }
+        OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth().clickable { onOpen(team) }.padding(16.dp)) {
+                        Text(team, style = MaterialTheme.typography.titleMedium)
+                        Text("$count ${if (count == 1) "player" else "players"}", style = MaterialTheme.typography.bodySmall)
+                }
+                if (canEdit) Row(Modifier.padding(start = 8.dp, bottom = 4.dp)) {
+                    IconButton(enabled = !busy, onClick = { editing = team; newName = team }) {
+                        Icon(painterResource(R.drawable.ic_edit), contentDescription = "Edit $team")
+                    }
+                    IconButton(enabled = !busy, onClick = { pendingDelete = team }) {
+                        Icon(painterResource(R.drawable.ic_delete), contentDescription = "Delete $team")
+                    }
+                }
+            }
+        }
+    }
+    editing?.let { team ->
+        AlertDialog(onDismissRequest = { editing = null }, title = { Text("Edit team") },
+            text = { Column {
+                OutlinedTextField(newName, { newName = it }, label = { Text("Team name") }, singleLine = true)
+                Text("Player assignments will be updated. Existing matches keep their original team names.",
+                    style = MaterialTheme.typography.bodySmall)
+            } },
+            confirmButton = { TextButton(enabled = !busy && newName.isNotBlank(), onClick = {
+                onRename(team, newName); editing = null
+            }) { Text("Save") } },
+            dismissButton = { TextButton(onClick = { editing = null }) { Text("Cancel") } })
+    }
+    pendingDelete?.let { team ->
+        AlertDialog(onDismissRequest = { pendingDelete = null }, title = { Text("Delete team?") },
+            text = { Text("Delete $team? Players remain registered without a team; existing matches will not change.") },
+            confirmButton = { TextButton(enabled = !busy, onClick = { onDelete(team); pendingDelete = null }) { Text("Delete") } },
+            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("Cancel") } })
+    }
+}
+
+@Composable
+private fun TeamDetail(team: String, players: List<PlayerProfile>, canEdit: Boolean, busy: Boolean,
+                       onBack: () -> Unit, onAdd: () -> Unit, onRemove: (PlayerProfile) -> Unit, onDelete: () -> Unit) {
+    var pendingRemoval by remember { mutableStateOf<PlayerProfile?>(null) }
+    var pendingDelete by remember { mutableStateOf(false) }
+    Text(team, style = MaterialTheme.typography.headlineSmall)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = onBack) { Text("Teams") }
+        if (canEdit) Button(enabled = !busy, onClick = onAdd) { Text("Add player") }
+    }
+    if (canEdit) TextButton(enabled = !busy, onClick = { pendingDelete = true }) {
+        Text("Delete team", color = MaterialTheme.colorScheme.error)
+    }
+    if (players.isEmpty()) Text("This team has no players yet.")
+    players.forEach { player ->
+        HorizontalDivider()
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(player.name, style = MaterialTheme.typography.titleMedium)
+                if (player.role.isNotBlank()) Text(player.role, style = MaterialTheme.typography.bodySmall)
+            }
+            if (canEdit) TextButton(enabled = !busy, onClick = { pendingRemoval = player }) { Text("Remove") }
+        }
+    }
+    pendingRemoval?.let { player ->
+        AlertDialog(onDismissRequest = { pendingRemoval = null }, title = { Text("Remove player from team?") },
+            text = { Text("${player.name} will remain in Players without a team. Existing match rosters will not change.") },
+            confirmButton = {
+                TextButton(enabled = !busy, onClick = { onRemove(player); pendingRemoval = null }) { Text("Remove") }
+            }, dismissButton = { TextButton(onClick = { pendingRemoval = null }) { Text("Cancel") } })
+    }
+    if (pendingDelete) AlertDialog(onDismissRequest = { pendingDelete = false }, title = { Text("Delete team?") },
+        text = { Text("Players will remain registered without a team. Existing matches and tournament standings will not change.") },
+        confirmButton = { TextButton(enabled = !busy, onClick = { pendingDelete = false; onDelete() }) { Text("Delete") } },
+        dismissButton = { TextButton(onClick = { pendingDelete = false }) { Text("Cancel") } })
+}
+
+@Composable
+private fun TeamPlayerPicker(team: String, players: List<PlayerProfile>, busy: Boolean,
+                             onBack: () -> Unit, onAssign: (PlayerProfile) -> Unit) {
+    var search by rememberSaveable { mutableStateOf("") }
+    var pending by remember { mutableStateOf<PlayerProfile?>(null) }
+    val candidates = remember(players, team, search) {
+        filterPlayers(players, search)
+    }
+    Text("Add player to $team", style = MaterialTheme.typography.headlineSmall)
+    OutlinedButton(onClick = onBack) { Text("Back to team") }
+    PlayerSearchField(search) { search = it }
+    if (candidates.isEmpty()) Text("No players match your search.")
+    candidates.forEach { player ->
+        HorizontalDivider()
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(player.name)
+                if (player.team.isNotBlank()) Text(player.team, style = MaterialTheme.typography.bodySmall)
+            }
+            val added = player.team.trim().equals(team, ignoreCase = true)
+            Checkbox(checked = added, enabled = !busy && !added, onCheckedChange = {
+                if (player.team.isBlank()) onAssign(player) else pending = player
+            })
+        }
+    }
+    pending?.let { player ->
+        AlertDialog(onDismissRequest = { pending = null }, title = { Text("Move player?") },
+            text = { Text("Move ${player.name} from ${player.team} to $team? Existing match rosters will not change.") },
+            confirmButton = {
+                TextButton(enabled = !busy, onClick = { onAssign(player); pending = null }) { Text("Move") }
+            },
+            dismissButton = { TextButton(onClick = { pending = null }) { Text("Cancel") } })
+    }
+}
+
+@Composable
+private fun PlayerScreen(players: List<PlayerProfile>, hasPlayers: Boolean, search: String, onSearch: (String) -> Unit,
+                         onEdit: (Long) -> Unit,
+                         onDelete: (Long) -> Unit, busy: Boolean, canEdit: Boolean) {
+    var pendingDelete by remember { mutableStateOf<PlayerProfile?>(null) }
+    PlayerSearchField(search, onSearch)
+    Text("Profiles are reusable; editing one does not change existing match rosters.")
+    if (players.isEmpty()) Text(if (hasPlayers) "No players match your search." else "No players yet.")
+    players.forEach { player ->
+        HorizontalDivider()
+        Text(player.name, fontWeight = FontWeight.Bold)
+        val detail = listOf(player.team, player.role).filter { it.isNotBlank() }.joinToString(" · ")
+        if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.bodySmall)
+        if (canEdit) Row {
+            IconButton(enabled = !busy, onClick = { onEdit(player.id) }) {
+                Icon(painterResource(R.drawable.ic_edit), contentDescription = "Edit ${player.name}")
+            }
+            IconButton(enabled = !busy, onClick = { pendingDelete = player }) {
+                Icon(painterResource(R.drawable.ic_delete), contentDescription = "Delete ${player.name}")
+            }
+        }
+    }
+    pendingDelete?.let { player ->
+        AlertDialog(onDismissRequest = { pendingDelete = null }, title = { Text("Delete player?") },
+            text = { Text("Delete ${player.name}? Existing match rosters will not change.") },
+            confirmButton = {
+                TextButton(enabled = !busy, onClick = { onDelete(player.id); pendingDelete = null }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("Cancel") } })
+    }
+}
+
+@Composable
+private fun PlayerSearchField(search: String, onSearch: (String) -> Unit) {
+    OutlinedTextField(search, onSearch, label = { Text("Search players") },
+        modifier = Modifier.fillMaxWidth(), singleLine = true,
+        trailingIcon = if (search.isNotEmpty()) {
+            { IconButton(onClick = { onSearch("") }) {
+                Icon(painterResource(R.drawable.ic_clear), contentDescription = "Clear search")
+            } }
+        } else null)
+}
+
+@Composable
+private fun PlayerEditor(player: PlayerProfile?, onBack: () -> Unit, onSave: (PlayerProfile) -> Unit, busy: Boolean) {
+    val id = player?.id ?: 0L
+    var name by rememberSaveable(id) { mutableStateOf(player?.name.orEmpty()) }
+    var role by rememberSaveable(id) { mutableStateOf(player?.role.orEmpty()) }
+    Text(if (id == 0L) "Add player" else "Edit player", style = MaterialTheme.typography.headlineSmall)
+    OutlinedTextField(name, { name = it }, label = { Text("Name") }, modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !busy)
+    if (player?.team?.isNotBlank() == true) Text("Team: ${player.team} (manage in Teams)")
+    OutlinedTextField(role, { role = it }, label = { Text("Role (optional)") }, modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !busy)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = onBack) { Text("Back") }
+        Button(enabled = !busy && name.isNotBlank(), onClick = { onSave(PlayerProfile(id, name, player?.team.orEmpty(), role)) }) {
+            Text(if (id == 0L) "Add player" else "Save player")
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MatchScreen(config: MatchConfig, balls: List<Delivery>, state: MatchState, busy: Boolean, canEdit: Boolean, tab: Int,
+                        onRecord: (Delivery) -> Unit, onUndo: () -> Unit, onTournament: (String) -> Unit,
+                        onEdit: (Delivery, Int, Extra, Dismissal, String) -> Unit) {
+    val timeline = remember(config, balls) { MatchTimeline.build(config, balls) }
+    when (tab) {
+        1 -> { FullScorecard(state); return }
+        2 -> { MatchSquads(config); return }
+        3 -> { MatchOvers(state, timeline); return }
+    }
+    val innings = state.current
+    val index = state.innings.size - 1
+    val fielders = if (index == 0) config.players2 else config.players1
+    val batters = if (index == 0) config.players1 else config.players2
+    var runs by remember(index) { mutableIntStateOf(0) }
+    var extra by remember(index) { mutableStateOf(Extra.NONE) }
+    var dismissal by remember(index) { mutableStateOf(Dismissal.NONE) }
+    var dismissed by remember(index) { mutableStateOf("") }
+    var bowler by remember(index) { mutableStateOf("") }
+    var selectedStriker by rememberSaveable(index) { mutableStateOf("") }
+    var selectedNonStriker by rememberSaveable(index) { mutableStateOf("") }
+    var selectedPower by rememberSaveable(index) { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(balls) {
+        runs = 0; extra = Extra.NONE; dismissal = Dismissal.NONE; dismissed = ""
+        selectedStriker = ""; selectedNonStriker = ""
+        if (innings.currentBowler.isEmpty()) { bowler = ""; selectedPower = null }
+    }
+    val chosenBowler = innings.currentBowler.ifEmpty { bowler }
+    var editing by remember { mutableStateOf(false) }
+    LaunchedEffect(config, balls) { editing = false }
+    var tournamentName by rememberSaveable(config.tournament) { mutableStateOf(config.tournament) }
+    if (canEdit) {
+        OutlinedTextField(tournamentName, { tournamentName = it }, label = { Text("Tournament") },
+            modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !busy)
+        OutlinedButton(enabled = !busy && tournamentName.trim().ifEmpty { "Unassigned" } != config.tournament,
+            onClick = { onTournament(tournamentName) }) { Text("Save tournament") }
+    } else Text("Tournament: ${config.tournament}")
+    state.innings.forEachIndexed { i, score ->
+        Text("${score.team}: ${score.runs}/${score.wickets} (${Cricket.overs(score.legalBalls)}/${config.overs})",
+            style = MaterialTheme.typography.titleLarge)
+        if (i == 1) Text("Target: ${state.innings[0].runs + 1}")
+    }
+    LiveScorecard(innings)
+    val lastBall = balls.lastOrNull()
+    if (lastBall != null) {
+        val before = remember(config, balls) { Cricket.calculate(config, balls.dropLast(1)) }
+        val scoreBefore = before.innings.getOrNull(lastBall.innings)?.runs ?: 0
+        val scoreAfter = state.innings[lastBall.innings].runs
+        val difference = scoreAfter - scoreBefore
+        OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Last delivery", style = MaterialTheme.typography.titleSmall)
+                val latest = timeline.filterIsInstance<TimelineItem.Ball>().firstOrNull()
+                if (latest != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    if (latest.marker.highlight != BallHighlight.NORMAL) BallBadge(latest.marker)
+                    Text("${latest.commentary.number}  ${latest.commentary.description}", modifier = Modifier.weight(1f))
+                }
+                Text("Team score change: ${if (difference > 0) "+" else ""}$difference",
+                    style = MaterialTheme.typography.bodySmall)
+                if (canEdit) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(enabled = !busy && !editing, onClick = { editing = true }) { Text("Edit delivery") }
+                        OutlinedButton(enabled = !busy && !editing, onClick = onUndo) { Text("Remove delivery") }
+                    }
+                    Text("Edit runs, extras or wicket; remove deletes the entire delivery.",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+        if (editing && canEdit) {
+            LastDeliveryEditor(config, before, lastBall, busy,
+                onCancel = { editing = false },
+                onSave = { runs, extra, dismissal, dismissed ->
+                    val replacement = lastBall.copy(runs = runs, extra = extra, dismissal = dismissal,
+                        dismissed = if (dismissal == Dismissal.NONE) "" else dismissed)
+                    if (replacement == lastBall) editing = false
+                    else onEdit(lastBall, runs, extra, dismissal, dismissed)
+                })
+        }
+    }
+    if (state.result != null) {
+        Text(state.result, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
+    } else if (canEdit) {
+        val isPower = if (config.manualSelection) innings.powerOver ?: selectedPower else innings.legalBalls / 6 + 1 in config.powerOvers
+        Text("Over ${innings.legalBalls / 6 + 1}${if (isPower == true) " · POWER: runs ×2, wicket −5" else ""}${if (innings.freeHit) " · FREE HIT" else ""}")
+        if (config.manualSelection && innings.currentBowler.isEmpty()) {
+            Text("Choose the over type before the first delivery")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = selectedPower == false, onClick = { selectedPower = false }, label = { Text("Normal") })
+                FilterChip(selected = selectedPower == true, onClick = { selectedPower = true }, label = { Text("Power ×2 / −5") })
+            }
+        }
+        val available = batters.filter { name -> innings.batting.none { it.name == name && (it.appeared || it.dismissal.isNotEmpty()) } }
+        if (config.manualSelection && innings.striker.isEmpty()) {
+            Text("Select striker")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                available.filter { it != selectedNonStriker && it != innings.nonStriker }.forEach { player ->
+                    FilterChip(selected = selectedStriker == player, onClick = { selectedStriker = player }, label = { Text(player) })
+                }
+            }
+        }
+        if (config.manualSelection && innings.nonStriker.isEmpty()) {
+            Text("Select non-striker")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                available.filter { it != selectedStriker && it != innings.striker }.forEach { player ->
+                    FilterChip(selected = selectedNonStriker == player, onClick = { selectedNonStriker = player }, label = { Text(player) })
+                }
+            }
+        }
+        val striker = innings.striker.ifEmpty { selectedStriker }
+        val nonStriker = innings.nonStriker.ifEmpty { selectedNonStriker }
+        Text("Striker: ${striker.ifEmpty { "select" }}  |  Non-striker: ${nonStriker.ifEmpty { "select" }}")
+        Text("Bowler: ${chosenBowler.ifEmpty { "select below" }}", fontWeight = FontWeight.Bold)
+        if (innings.currentBowler.isEmpty()) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                fielders.filter { it != innings.previousBowler }.forEach { player ->
+                    FilterChip(selected = bowler == player, onClick = { bowler = player }, label = { Text(player) })
+                }
+            }
+        }
+        Text("Delivery type")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Extra.entries.forEach { item ->
+                FilterChip(selected = extra == item, onClick = { extra = item }, label = { Text(item.name.replace('_', ' ')) })
+            }
+        }
+        Text(if (extra == Extra.WIDE) "Additional runs after the wide" else "Runs completed / hit")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            (0..6).forEach { value -> FilterChip(selected = runs == value, onClick = { runs = value }, label = { Text("$value") }) }
+        }
+        Text("Dismissal")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Dismissal.entries.forEach { item ->
+                FilterChip(selected = dismissal == item, onClick = { dismissal = item }, label = { Text(item.name.replace('_', ' ')) })
+            }
+        }
+        if (dismissal != Dismissal.NONE) {
+            Text("Batter out")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(striker, nonStriker).filter { it.isNotEmpty() }.forEach { player ->
+                    FilterChip(selected = dismissed == player, onClick = { dismissed = player }, label = { Text(player) })
+                }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(enabled = !busy && !editing, onClick = {
+                onRecord(Delivery(index, runs, extra, dismissal, if (dismissal == Dismissal.NONE) "" else dismissed, chosenBowler,
+                    if (config.manualSelection) striker else "", if (config.manualSelection) nonStriker else "",
+                    if (config.manualSelection) innings.powerOver ?: selectedPower else null))
+            }) { Text("Record delivery") }
+            OutlinedButton(enabled = lastBall != null && !busy && !editing, onClick = onUndo) { Text("Undo") }
+        }
+    }
+    HorizontalDivider()
+    if (timeline.isNotEmpty()) {
+        Text("Ball-by-ball", style = MaterialTheme.typography.titleLarge)
+        timeline.groupBy { item -> when (item) {
+            is TimelineItem.Ball -> item.innings
+            is TimelineItem.Over -> item.summary.innings
+        } }.forEach { (inningsIndex, items) ->
+            Text("${state.innings[inningsIndex].team} innings", style = MaterialTheme.typography.titleMedium)
+            items.forEach { item ->
+                when (item) {
+                    is TimelineItem.Ball -> Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(item.commentary.number, fontWeight = FontWeight.Bold, modifier = Modifier.width(48.dp))
+                        if (item.marker.highlight != BallHighlight.NORMAL) BallBadge(item.marker)
+                        Text(item.commentary.description, modifier = Modifier.weight(1f))
+                    }
+                    is TimelineItem.Over -> CompletedOver(item.summary)
+                }
+            }
+        }
+    }
+
+    Text("Byes on no-balls, penalty runs, retirements, substitutions, and unusual dismissals are not supported.",
+        style = MaterialTheme.typography.bodySmall)
+}
+
+@Composable
+private fun LiveScorecard(innings: InningsState) {
+    val batters = innings.batting.filter { it.name == innings.striker || it.name == innings.nonStriker }
+    val bowlerName = innings.currentBowler.ifEmpty { innings.previousBowler }
+    val bowler = innings.bowling.firstOrNull { it.name == bowlerName }
+    OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("At the crease", style = MaterialTheme.typography.titleMedium)
+            BattingHeader()
+            if (batters.isEmpty()) Text("Batters not selected yet.", style = MaterialTheme.typography.bodySmall)
+            batters.forEach { BattingRow(it, it.name == innings.striker) }
+            HorizontalDivider()
+            BowlingHeader()
+            if (bowler == null) Text("Bowler not selected yet.", style = MaterialTheme.typography.bodySmall)
+            else BowlingRow(bowler)
+        }
+    }
+}
+
+@Composable
+private fun BattingHeader() {
+    Row(Modifier.fillMaxWidth()) {
+        Text("Batter", modifier = Modifier.weight(3f), style = MaterialTheme.typography.labelMedium)
+        listOf("R", "B", "4s", "6s", "SR").forEach {
+            Text(it, modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+        }
+    }
+}
+
+@Composable
+private fun BattingRow(batter: Batting, striker: Boolean) {
+    Row(Modifier.fillMaxWidth()) {
+        Text(batter.name + if (striker) " *" else "", modifier = Modifier.weight(3f))
+        val strikeRate = if (batter.balls == 0) "-" else String.format(java.util.Locale.getDefault(), "%.1f", batter.runs * 100.0 / batter.balls)
+        listOf("${batter.runs}", "${batter.balls}", "${batter.fours}", "${batter.sixes}", strikeRate).forEach {
+            Text(it, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+private fun BowlingHeader() {
+    Row(Modifier.fillMaxWidth()) {
+        Text("Bowler", modifier = Modifier.weight(3f), style = MaterialTheme.typography.labelMedium)
+        listOf("O", "R", "W", "ER").forEach {
+            Text(it, modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+        }
+    }
+}
+
+@Composable
+private fun BowlingRow(bowler: Bowling) {
+    Row(Modifier.fillMaxWidth()) {
+        Text(bowler.name, modifier = Modifier.weight(3f))
+        val economy = if (bowler.balls == 0) "-" else String.format(java.util.Locale.getDefault(), "%.1f", bowler.runs * 6.0 / bowler.balls)
+        listOf(Cricket.overs(bowler.balls), "${bowler.runs}", "${bowler.wickets}", economy).forEach {
+            Text(it, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+private fun FullScorecard(state: MatchState) {
+    state.innings.forEach { score ->
+        Text("${score.team} · ${score.runs}/${score.wickets} (${Cricket.overs(score.legalBalls)})",
+            style = MaterialTheme.typography.titleMedium)
+        BattingHeader()
+        score.batting.filter { it.appeared || it.dismissal.isNotEmpty() }.forEach {
+            BattingRow(it, it.name == score.striker && !score.complete)
+            Text(it.dismissal.ifEmpty { "not out" }, style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Text("Extras ${score.extras} · Power wicket deductions −${score.penalties}")
+        val yetToBat = score.batting.filterNot { it.appeared || it.dismissal.isNotEmpty() }
+        if (yetToBat.isNotEmpty()) Text("Yet to bat: ${yetToBat.joinToString { it.name }}")
+        BowlingHeader()
+        score.bowling.filter { it.balls > 0 || it.runs > 0 || it.wickets > 0 }.forEach { BowlingRow(it) }
+        HorizontalDivider()
+    }
+}
+
+@Composable
+private fun MatchSquads(config: MatchConfig) {
+    Text("Playing squads", style = MaterialTheme.typography.titleLarge)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        listOf(config.team1 to config.players1, config.team2 to config.players2).forEach { (team, players) ->
+            ElevatedCard(Modifier.weight(1f)) {
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(team, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                    HorizontalDivider()
+                    players.forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MatchOvers(state: MatchState, timeline: List<TimelineItem>) {
+    var selected by rememberSaveable { mutableIntStateOf(state.innings.lastIndex) }
+    val innings = selected.coerceIn(0, state.innings.lastIndex)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        state.innings.forEachIndexed { index, score ->
+            FilterChip(selected = innings == index, onClick = { selected = index }, label = { Text(score.team) })
+        }
+    }
+    val balls = timeline.filterIsInstance<TimelineItem.Ball>().filter { it.innings == innings }
+    if (balls.isEmpty()) Text("No deliveries in this innings yet.")
+    balls.groupBy { it.commentary.number.substringBefore('.').toInt() }.forEach { (over, entries) ->
+        val chronological = entries.asReversed()
+        val last = entries.first()
+        ElevatedCard(Modifier.fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.width(64.dp)) {
+                    Text("Over ${over + 1}", fontWeight = FontWeight.Bold)
+                    Text("${last.score}/${last.wickets}", style = MaterialTheme.typography.bodySmall)
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("${chronological.first().bowler} to ${chronological.map { it.batter }.distinct().joinToString(" & ")}")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        chronological.forEach { ball -> BallBadge(ball.marker) }
+                    }
+                }
+                Text("${entries.sumOf { it.change }}", fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CompletedOver(over: OverSummary) {
+    OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("${over.team} · Over ${over.over}  |  ${over.runs}/${over.wickets}",
+                style = MaterialTheme.typography.titleMedium)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                over.balls.forEach { BallBadge(it) }
+            }
+            Text("${over.overRuns} team runs${if (over.powerOver) " · power over" else ""}")
+            HorizontalDivider()
+            over.batters.forEach { Text("${it.name}  ${it.runs} (${it.balls})") }
+            Text("${over.bowler.name}  ${over.bowler.wickets}-${over.bowler.runs} (${Cricket.overs(over.bowler.balls)})")
+        }
+    }
+}
+
+@Composable
+private fun BallBadge(marker: BallMarker) {
+    val (background, foreground) = when (marker.highlight) {
+        BallHighlight.WIDE -> Color(0xFFFFDEA5) to Color(0xFF5D3B00)
+        BallHighlight.NO_BALL -> Color(0xFFFFDAD6) to Color(0xFF740B08)
+        BallHighlight.FOUR -> Color(0xFFCEE5FF) to Color(0xFF003460)
+        BallHighlight.SIX -> Color(0xFFEADDFF) to Color(0xFF39145F)
+        BallHighlight.WICKET -> Color(0xFF8C1D18) to Color.White
+        BallHighlight.NORMAL -> MaterialTheme.colorScheme.surfaceContainerHighest to MaterialTheme.colorScheme.onSurface
+    }
+    Surface(shape = RoundedCornerShape(6.dp), color = background, contentColor = foreground) {
+        Text(if (marker.symbol == "0") "·" else marker.symbol,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.labelLarge)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LastDeliveryEditor(config: MatchConfig, before: MatchState, original: Delivery, busy: Boolean,
+                                   onCancel: () -> Unit, onSave: (Int, Extra, Dismissal, String) -> Unit) {
+        var runs by rememberSaveable { mutableIntStateOf(original.runs) }
+        var extra by rememberSaveable { mutableStateOf(original.extra) }
+        var dismissal by rememberSaveable { mutableStateOf(original.dismissal) }
+        var dismissed by rememberSaveable { mutableStateOf(original.dismissed) }
+        var error by rememberSaveable { mutableStateOf<String?>(null) }
+        val previous = before.current
+        val striker = previous.striker.ifEmpty { original.striker }
+        val nonStriker = previous.nonStriker.ifEmpty { original.nonStriker }
+        OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Edit last delivery", style = MaterialTheme.typography.titleMedium)
+                Text("Bowler: ${original.bowler} · Striker: $striker · Non-striker: $nonStriker")
+                Text("The bowler, batters and power-over choice are unchanged.")
+                Text("Delivery type")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Extra.entries.forEach { item ->
+                        FilterChip(selected = extra == item, enabled = !busy, onClick = { extra = item; error = null },
+                            label = { Text(item.name.replace('_', ' ')) })
+                    }
+                }
+                Text(if (extra == Extra.WIDE) "Additional runs after the wide" else "Runs completed / hit")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    (0..6).forEach { value ->
+                        FilterChip(selected = runs == value, enabled = !busy, onClick = { runs = value; error = null },
+                            label = { Text("$value") })
+                    }
+                }
+                Text("Dismissal")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Dismissal.entries.forEach { item ->
+                        FilterChip(selected = dismissal == item, enabled = !busy, onClick = { dismissal = item; error = null },
+                            label = { Text(item.name.replace('_', ' ')) })
+                    }
+                }
+                if (dismissal != Dismissal.NONE) {
+                    Text("Batter out")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(striker, nonStriker).filter { it.isNotEmpty() }.forEach { player ->
+                            FilterChip(selected = dismissed == player, enabled = !busy,
+                                onClick = { dismissed = player; error = null }, label = { Text(player) })
+                        }
+                    }
+                }
+                if (error != null) Text(error!!, color = MaterialTheme.colorScheme.error)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(enabled = !busy, onClick = {
+                        val replacement = original.copy(runs = runs, extra = extra, dismissal = dismissal,
+                            dismissed = if (dismissal == Dismissal.NONE) "" else dismissed)
+                        error = Cricket.validate(config, before, replacement)
+                        if (error == null) onSave(runs, extra, dismissal, dismissed)
+                    }) { Text("Save correction") }
+                    OutlinedButton(enabled = !busy, onClick = onCancel) { Text("Cancel") }
+                }
+            }
+        }
+    }
