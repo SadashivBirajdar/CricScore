@@ -51,7 +51,7 @@ fun ScoreApp(viewModel: ScoreViewModel) {
     }
     val backScreen = when (ui.screen) {
             Screen.MATCH -> Screen.MATCHES
-            Screen.SETUP -> Screen.MATCHES
+            Screen.SETUP -> if (ui.playoffSetup == null) Screen.MATCHES else Screen.STANDINGS
             Screen.PLAYER_EDITOR -> Screen.PLAYERS
             Screen.TEAM_DETAIL -> Screen.TEAMS
             Screen.TEAM_CREATE -> Screen.TEAMS
@@ -90,7 +90,7 @@ fun ScoreApp(viewModel: ScoreViewModel) {
                         Screen.TEAM_ADD_PLAYER -> "Add player to ${ui.selectedTeam}"
                         Screen.STATS -> "Stats"
                         Screen.RANKING -> "Ranking"
-                        Screen.STANDINGS -> "Points table"
+                        Screen.STANDINGS -> "Tournaments"
                         Screen.ACCOUNT -> "Scorer / admin login"
                         Screen.ADMIN -> "Manage scorers"
                         Screen.HOME -> "CricScore"
@@ -120,7 +120,8 @@ fun ScoreApp(viewModel: ScoreViewModel) {
                 }
             }, colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh))
             if (ui.screen == Screen.MATCH && ui.selected != null) {
-                val labels = listOf("Live", "Scorecard", "Squads", "Overs")
+                val labels = listOf("Live", "Scorecard", "Squads", "Overs") +
+                    if (ui.cloudEnabled) listOf("Video") else emptyList()
                 PrimaryScrollableTabRow(selectedTabIndex = matchTab, edgePadding = 0.dp,
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
                     labels.forEachIndexed { index, label ->
@@ -165,7 +166,7 @@ fun ScoreApp(viewModel: ScoreViewModel) {
                     style = MaterialTheme.typography.titleMedium)
                     if (canEdit) Button(enabled = ui.loadError == null, onClick = { viewModel.navigate(Screen.SETUP) }) { Text("New match") }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        HomeNavigationCard("Points table", R.drawable.ic_nav_matches, Modifier.weight(1f)) {
+                        HomeNavigationCard("Tournaments", R.drawable.ic_nav_matches, Modifier.weight(1f)) {
                             viewModel.navigate(Screen.STANDINGS)
                         }
                         HomeNavigationCard("Players", R.drawable.ic_nav_players, Modifier.weight(1f)) {
@@ -195,11 +196,25 @@ fun ScoreApp(viewModel: ScoreViewModel) {
                 }
                 Screen.STATS, Screen.RANKING -> TournamentScreen(ui.tournaments, ui.tournament,
                     ranking = ui.screen == Screen.RANKING, onSelect = viewModel::selectTournament)
-                Screen.STANDINGS -> StandingsScreen(ui.standings, ui.standing, ui.matches,
-                    ui.teamLogos, viewModel::selectTournament, viewModel::openMatch)
+                Screen.STANDINGS -> {
+                    if (ui.admin && ui.cloudEnabled) TournamentActions(ui, viewModel)
+                    StandingsScreen(ui.standings, ui.standing, ui.matches, ui.teamLogos,
+                        viewModel::selectTournament, viewModel::openMatch) {
+                        ui.managedTournament?.let { cup ->
+                            PlayoffBracket(cup.bracket(ui.matches.map { it.match }), canEdit && !ui.busy,
+                                viewModel::schedulePlayoff, viewModel::openMatch)
+                        }
+                    }
+                }
                 Screen.SETUP -> if (canEdit) {
-                    SetupScreen(ui.players, ui.teams, ui.tournaments.map { it.tournament }, onBack = { viewModel.navigate(Screen.HOME) },
-                        onCreate = viewModel::createTeamMatch, busy = ui.busy || ui.loadError != null)
+                    val choices = if (ui.cloudEnabled) ui.managedTournaments.filter { !it.deleting && it.seeds.isEmpty() }
+                        .map { it.name } else ui.tournaments.map { it.tournament }
+                    key(ui.playoffSetup?.stage) {
+                        SetupScreen(ui.players, ui.teams, choices, onBack = { viewModel.navigate(backScreen) },
+                            onCreate = viewModel::createTeamMatch, busy = ui.busy || ui.loadError != null,
+                            fixture = ui.playoffSetup, playoffTournament = ui.selectedTournament.orEmpty(),
+                            allowLocalTournamentNames = !ui.cloudEnabled)
+                    }
                 } else Text("Scorer access is required.")
                 Screen.PLAYERS -> PlayerScreen(ui.filteredPlayers, hasPlayers = ui.players.isNotEmpty(),
                     search = ui.playerSearch, onSearch = viewModel::searchPlayers,
@@ -253,14 +268,33 @@ fun ScoreApp(viewModel: ScoreViewModel) {
                     }
                 }
                 Screen.MATCH -> if (ui.selected == null) {
-                    Text("Loading match...")
+                    Text(if (ui.loading) "Loading match..." else "Match is no longer available.")
                 } else {
                     val selected = ui.selected!!
-                    MatchScreen(selected.match.config, selected.match.deliveries, selected.score,
-                        selected.match.pendingSync,
-                        ui.busy || ui.loadError != null, canEdit, matchTab,
-                        onRecord = viewModel::recordDelivery, onUndo = viewModel::undo,
-                        onTournament = viewModel::assignTournament, onEdit = viewModel::editLastDelivery)
+                    val config = selected.match.config
+                    val cup = ui.managedTournaments.firstOrNull { it.id == config.tournamentId }
+                    val locked = config.stage in listOf(MatchStage.SEMI_1, MatchStage.SEMI_2) &&
+                        ui.matches.any { it.match.id == cup?.slots?.get(MatchStage.FINAL) }
+                    if (matchTab == 4) {
+                        MatchVideo(selected.match, ui.cloudEnabled && (ui.admin || ui.approved),
+                            ui.busy, viewModel::publishVideo, viewModel::reportError)
+                    } else {
+                        if (matchTab == 0 && config.stage != MatchStage.LEAGUE) {
+                            Text(config.stage.label, style = MaterialTheme.typography.titleMedium)
+                            if (locked) Text("Semifinal result locked: the final has been scheduled.")
+                            if (selected.score.isTie) {
+                                config.tieWinner.takeIf { it.isNotEmpty() }?.let { Text("$it won the tie-break") }
+                                if (canEdit && !locked) PlayoffTieBreak(config, ui.busy, viewModel::resolvePlayoffTie)
+                            }
+                        }
+                        MatchScreen(config, selected.match.deliveries, selected.score, selected.match.pendingSync,
+                            ui.busy || ui.loadError != null, canEdit && !locked, matchTab,
+                            onRecord = viewModel::recordDelivery, onUndo = viewModel::undo,
+                            onTournament = viewModel::assignTournament, onEdit = viewModel::editLastDelivery,
+                            tournamentChoices = if (ui.cloudEnabled) listOf("Unassigned") +
+                                ui.managedTournaments.filter { !it.deleting && it.seeds.isEmpty() }.map { it.name }
+                                else null)
+                    }
                 }
             }
         }
@@ -377,7 +411,7 @@ private fun MatchCard(item: MatchPresentation, teamLogos: Map<String, String>, o
                 Text("vs", style = MaterialTheme.typography.bodySmall)
                 MatchTeam(match.config.team2, teamLogos, Modifier.weight(1f))
             }
-            Text(match.config.tournament, style = MaterialTheme.typography.bodySmall)
+            Text("${match.config.tournament} · ${match.config.stage.label}", style = MaterialTheme.typography.bodySmall)
             val score = item.score
             Text(score.result ?: "${score.current.team} ${score.current.runs}/${score.current.wickets} (${Cricket.overs(score.current.legalBalls)})")
         }
@@ -397,31 +431,34 @@ private fun MatchTeam(team: String, teamLogos: Map<String, String>, modifier: Mo
 @Composable
 private fun SetupScreen(players: List<PlayerProfile>, teams: List<String>, tournaments: List<String>, onBack: () -> Unit,
                         onCreate: (String, String, String, List<Long>, List<Long>, String, String, Boolean) -> Unit,
-                        busy: Boolean) {
-    var team1 by rememberSaveable { mutableStateOf("") }
-    var team2 by rememberSaveable { mutableStateOf("") }
+                        busy: Boolean, fixture: PlayoffFixture?, playoffTournament: String,
+                        allowLocalTournamentNames: Boolean) {
+    var team1 by rememberSaveable { mutableStateOf(fixture?.first.orEmpty()) }
+    var team2 by rememberSaveable { mutableStateOf(fixture?.second.orEmpty()) }
     var roster1 by rememberSaveable { mutableStateOf(listOf<Long>()) }
     var roster2 by rememberSaveable { mutableStateOf(listOf<Long>()) }
     var overs by rememberSaveable { mutableStateOf("20") }
-    var tournament by rememberSaveable { mutableStateOf("") }
+    var tournament by rememberSaveable { mutableStateOf(if (fixture == null) "" else playoffTournament) }
     var team2First by rememberSaveable { mutableStateOf(false) }
     var playerCount by rememberSaveable { mutableStateOf("8") }
     val count = playerCount.toIntOrNull()
     val candidates1 = players.filter { team1.isNotEmpty() && it.team.trim().equals(team1, true) }
     val candidates2 = players.filter { team2.isNotEmpty() && it.team.trim().equals(team2, true) }
-    Text("New match", style = MaterialTheme.typography.headlineSmall)
-    OutlinedTextField(tournament, { tournament = it }, label = { Text("Tournament (optional)") },
-        supportingText = { Text("Leave blank for Unassigned, or select an existing tournament.") },
-        modifier = Modifier.fillMaxWidth(), singleLine = true)
-    if (tournaments.isNotEmpty()) {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            tournaments.forEach { name ->
-                FilterChip(selected = tournament.equals(name, ignoreCase = true), onClick = { tournament = name }, label = { Text(name) })
-            }
+    Text(fixture?.stage?.label ?: "New match", style = MaterialTheme.typography.headlineSmall)
+    if (fixture == null) {
+        if (allowLocalTournamentNames) {
+            OutlinedTextField(tournament, { tournament = it }, label = { Text("Tournament (optional)") },
+                modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !busy)
+        } else {
+            val unassigned = "Unassigned"
+            TeamSelector(tournament.ifEmpty { unassigned }, { tournament = if (it == unassigned) "" else it },
+                "Tournament (league match)", listOf(unassigned) + tournaments, !busy)
         }
+        TeamSelector(team1, { team1 = it; roster1 = emptyList() }, "Team 1", teams, !busy)
+        TeamSelector(team2, { team2 = it; roster2 = emptyList() }, "Team 2", teams, !busy)
+    } else {
+        Text("$tournament: $team1 vs $team2")
     }
-    TeamSelector(team1, { team1 = it; roster1 = emptyList() }, "Team 1", teams, !busy)
-    TeamSelector(team2, { team2 = it; roster2 = emptyList() }, "Team 2", teams, !busy)
     if (teams.isEmpty()) Text("Create teams and add players in the Teams tab.")
     OutlinedTextField(playerCount, { playerCount = it }, label = { Text("Players per team (2–11)") },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
@@ -504,7 +541,7 @@ private fun CreateTeamScreen(busy: Boolean, onCreate: (String) -> Unit, onBack: 
 private fun StandingsScreen(
     tournaments: List<TournamentStandings>, selected: TournamentStandings?, matches: List<MatchPresentation>,
     teamLogos: Map<String, String>,
-    onSelect: (String) -> Unit, onOpen: (Long) -> Unit
+    onSelect: (String) -> Unit, onOpen: (Long) -> Unit, bracket: @Composable () -> Unit
 ) {
     if (tournaments.isEmpty()) {
         Text("No tournaments yet.")
@@ -512,7 +549,7 @@ private fun StandingsScreen(
     }
     val table = selected ?: tournaments.first()
     TeamSelector(table.tournament, onSelect, "Tournament", tournaments.map { it.tournament }, true)
-    Text("Standings", style = MaterialTheme.typography.titleLarge)
+    Text("League standings", style = MaterialTheme.typography.titleLarge)
     Column(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
         Row {
             Text("Team", Modifier.width(150.dp), fontWeight = FontWeight.Bold)
@@ -532,6 +569,7 @@ private fun StandingsScreen(
     }
     Text("Win 2 points · Tie 1 point · Loss 0 points. NRR uses legal balls; all-out innings use the full scheduled overs.",
         style = MaterialTheme.typography.bodySmall)
+    bracket()
     Text("Matches", style = MaterialTheme.typography.titleLarge)
     matches.filter { it.match.config.tournament.trim().equals(table.tournament.trim(), ignoreCase = true) }
         .forEach { MatchCard(it, teamLogos, onOpen) }
@@ -900,7 +938,8 @@ private fun PlayerAvatar(name: String, uri: String, modifier: Modifier = Modifie
 private fun MatchScreen(config: MatchConfig, balls: List<Delivery>, state: MatchState, pendingSync: Boolean,
                         busy: Boolean, canEdit: Boolean, tab: Int,
                         onRecord: (Delivery) -> Unit, onUndo: () -> Unit, onTournament: (String) -> Unit,
-                        onEdit: (Delivery, Int, Extra, Dismissal, String) -> Unit) {
+                        onEdit: (Delivery, Int, Extra, Dismissal, String) -> Unit,
+                        tournamentChoices: List<String>?) {
     val timeline = remember(config, balls) { MatchTimeline.build(config, balls) }
     if (pendingSync) {
         Text("Saved on this device. Waiting to sync with Firestore.",
@@ -933,9 +972,13 @@ private fun MatchScreen(config: MatchConfig, balls: List<Delivery>, state: Match
     var editing by remember { mutableStateOf(false) }
     LaunchedEffect(config, balls) { editing = false }
     var tournamentName by rememberSaveable(config.tournament) { mutableStateOf(config.tournament) }
-    if (canEdit) {
-        OutlinedTextField(tournamentName, { tournamentName = it }, label = { Text("Tournament") },
-            modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !busy)
+    if (canEdit && config.tournamentId.isEmpty()) {
+        if (tournamentChoices == null) {
+            OutlinedTextField(tournamentName, { tournamentName = it }, label = { Text("Tournament") },
+                modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !busy)
+        } else {
+            TeamSelector(tournamentName, { tournamentName = it }, "Tournament", tournamentChoices, !busy && !pendingSync)
+        }
         OutlinedButton(enabled = !busy && tournamentName.trim().ifEmpty { "Unassigned" } != config.tournament,
             onClick = { onTournament(tournamentName) }) { Text("Save tournament") }
     } else Text("Tournament: ${config.tournament}")

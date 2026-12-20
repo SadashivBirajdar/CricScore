@@ -29,6 +29,7 @@ object TournamentTable {
             val teams = linkedMapOf<String, TeamStanding>()
             group.forEach { match ->
                 val config = match.config
+                if (config.stage != MatchStage.LEAGUE) return@forEach
                 val firstKey = key(config.team1)
                 val secondKey = key(config.team2)
                 teams.putIfAbsent(firstKey, TeamStanding(config.team1.trim()))

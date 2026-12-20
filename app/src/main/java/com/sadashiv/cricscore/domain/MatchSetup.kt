@@ -9,7 +9,9 @@ data class MatchSetup(
     val powerOvers: String,
     val tournament: String = "",
     val team2BatsFirst: Boolean = false,
-    val manualSelection: Boolean = false
+    val manualSelection: Boolean = false,
+    val tournamentId: String = "",
+    val stage: MatchStage = MatchStage.LEAGUE
 ) {
     fun validate(): Result<MatchConfig> {
         val n = overs.toIntOrNull()
@@ -32,6 +34,6 @@ data class MatchSetup(
             if (team2BatsFirst) p2 else p1,
             if (team2BatsFirst) p1 else p2,
             requireNotNull(n), powerValues.toSet(),
-            tournament.trim().ifEmpty { "Unassigned" }, manualSelection))
+            tournament.trim().ifEmpty { "Unassigned" }, manualSelection, tournamentId, stage))
     }
 }

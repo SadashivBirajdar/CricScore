@@ -8,6 +8,8 @@ import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.Source
+import com.google.firebase.firestore.SetOptions
+import com.google.firebase.firestore.Transaction
 import com.google.firebase.storage.FirebaseStorage
 import com.google.firebase.storage.StorageMetadata
 import com.sadashiv.cricscore.domain.*
@@ -193,8 +195,15 @@ class CloudScoreRepository(
                 if (tx.get(marker).exists()) false
                 else {
                     check(!tx.get(target).exists()) { "Import ID conflict. Try again." }
-                    tx.set(target, mapOf("title" to match.title, "config" to MatchJson.encode(match.config),
-                        "deliveries" to MatchJson.encode(match.deliveries), "createdAt" to match.createdAt, "revision" to 1L))
+                    val cup = tx.get(tournamentDocs.document(tournamentKey(match.config.tournament)))
+                    val config = if (cup.exists()) {
+                        check(cup.getString("status") == "active" && !cup.contains("seeds")) {
+                            "Cannot import a match into a deleted or seeded tournament."
+                        }
+                        match.config.copy(tournament = requireNotNull(cup.getString("name")), tournamentId = cup.id)
+                    } else match.config
+                    if (cup.exists()) advanceLeagueVersion(tx, cup)
+                    tx.set(target, matchFields(match.copy(config = config), 1L, System.currentTimeMillis()))
                     tx.set(marker, mapOf("target" to id.toString()))
                     true
                 }
@@ -204,14 +213,137 @@ class CloudScoreRepository(
         return imported
     }
 
-    override fun matches(): Flow<List<SavedMatch>> = combine(remoteMatches(), localSync.pendingMatches()) { remote, pending ->
+    private val matchDocs get() = db.collection("matches")
+    private val tournamentDocs get() = db.collection("tournaments")
+    private val playoffStages = listOf(MatchStage.SEMI_1, MatchStage.SEMI_2, MatchStage.FINAL)
+
+    override fun tournaments(): Flow<List<Tournament>> = callbackFlow {
+        val listener = tournamentDocs.addSnapshotListener { snapshot, error ->
+            if (error != null) close(error)
+            else if (snapshot != null) trySend(snapshot.documents.map(::decodeTournament))
+        }
+        awaitClose { listener.remove() }
+    }
+
+    private fun decodeTournament(doc: DocumentSnapshot): Tournament {
+        val seeds = (doc.get("seeds") as? List<*>)?.filterIsInstance<String>().orEmpty()
+        return Tournament(doc.id, requireNotNull(doc.getString("name")),
+            deleting = doc.getString("status") == "deleting", deleted = doc.getString("status") == "deleted",
+            seeds = seeds, slots = playoffStages.mapNotNull { stage ->
+                doc.getString(stage.name)?.toLongOrNull()?.let { stage to it }
+            }.toMap())
+    }
+
+    override suspend fun createTournament(name: String): String {
+        val trimmed = name.trim()
+        require(trimmed.length in 1..120 && !trimmed.equals("Unassigned", true)) { "Enter a tournament name (up to 120 characters)." }
+        val id = tournamentKey(trimmed)
+        val ref = tournamentDocs.document(id)
+        db.runTransaction { tx ->
+            check(!tx.get(ref).exists()) { "This tournament name is already in use or was previously deleted." }
+            tx.set(ref, mapOf("name" to trimmed, "status" to "active"))
+        }.await()
+        return id
+    }
+
+    private suspend fun tournamentMatches(tournament: Tournament): List<SavedMatch> =
+        matchDocs.get(Source.SERVER).await().documents.map(::decodeMatch).filter {
+            it.config.tournamentId == tournament.id || (it.config.tournamentId.isEmpty() &&
+                it.config.tournament.equals(tournament.name, true))
+        }
+
+    override suspend fun deleteTournament(id: String) {
+        val ref = tournamentDocs.document(id)
+        val tournament = db.runTransaction { tx ->
+            val current = decodeTournament(tx.get(ref))
+            if (!current.deleted && !current.deleting) tx.update(ref, "status", "deleting")
+            current
+        }.await()
+        if (tournament.deleted) return
+        // Match writes are frozen before taking the deletion snapshot.
+        for (match in tournamentMatches(tournament)) {
+            if (match.config.tournamentId.isNotEmpty()) continue
+            val matchRef = matchDocs.document(match.id.toString())
+            db.runTransaction { tx ->
+                val doc = tx.get(matchRef)
+                if (doc.exists()) {
+                    val latest = decodeMatch(doc)
+                    if (latest.config.tournamentId.isEmpty() && latest.config.tournament.equals(tournament.name, true)) {
+                        tx.update(matchRef, mapOf("tournamentId" to id, "stage" to MatchStage.LEAGUE.name))
+                    }
+                }
+            }.await()
+        }
+        while (true) {
+            val page = matchDocs.whereEqualTo("tournamentId", id).limit(10).get(Source.SERVER).await()
+            if (page.isEmpty) break
+            val batch = db.batch()
+            page.documents.forEach { batch.delete(it.reference) }
+            batch.commit().await()
+        }
+        ref.set(mapOf("name" to tournament.name, "status" to "deleted")).await()
+    }
+
+    override suspend fun seedPlayoffs(id: String) {
+        val ref = tournamentDocs.document(id)
+        val initial = ref.get(Source.SERVER).await()
+        val tournament = decodeTournament(initial)
+        check(!tournament.deleting && !tournament.deleted && tournament.seeds.isEmpty()) {
+            "Playoff seeding is no longer available."
+        }
+        val league = tournamentMatches(tournament).filter { it.config.stage == MatchStage.LEAGUE }
+        val slots = playoffStages.associateWith { newId().toString() }
+        db.runTransaction { tx ->
+            val snapshot = tx.get(ref)
+            val latest = decodeTournament(snapshot)
+            check(!latest.deleting && !latest.deleted && latest.seeds.isEmpty()) { "Playoff seeding is no longer available." }
+            check(snapshot.getLong("leagueVersion") == initial.getLong("leagueVersion")) {
+                "League fixtures changed while seeding. Review the points table and try again."
+            }
+            val matches = league.map { tx.get(matchDocs.document(it.id.toString())) }
+                .filter { it.exists() }.map(::decodeMatch)
+            check(matches.size == league.size && matches.all { Cricket.calculate(it.config, it.deliveries).result != null }) {
+                "Complete and sync all league fixtures before seeding playoffs."
+            }
+            val seeds = TournamentTable.calculate(matches.map { it.copy(config = it.config.copy(tournament = latest.name)) })
+                .singleOrNull()?.teams?.take(4)?.map { it.team }.orEmpty()
+            check(seeds.size == 4) { "At least four teams must play in the league before seeding playoffs." }
+            tx.update(ref, mapOf("seeds" to seeds) + slots.mapKeys { it.key.name })
+        }.await()
+    }
+
+    private fun advanceLeagueVersion(tx: Transaction, cup: DocumentSnapshot) {
+        check(cup.getString("status") == "active" && !cup.contains("seeds")) {
+        "This tournament is not accepting league matches."
+        }
+        tx.update(cup.reference, "leagueVersion", (cup.getLong("leagueVersion") ?: 0L) + 1L)
+    }
+
+    override suspend fun setLiveVideo(id: Long, videoId: String) {
+        require(videoId.isEmpty() || YouTubeVideo.isValidId(videoId)) { "Enter a valid YouTube Live link." }
+        db.runTransaction { tx ->
+            val ref = matchDocs.document(id.toString())
+            check(tx.get(ref).exists()) { "Sync the match before publishing live video." }
+            tx.update(ref, "videoId", videoId)
+        }.await()
+    }
+
+    override fun matches(): Flow<List<SavedMatch>> = combine(remoteMatches(), localSync.pendingMatches(), tournaments()) { remote, pending, tournaments ->
+        fun visible(match: SavedMatch) = tournaments.none {
+            (it.deleted || it.deleting) && (it.id == match.config.tournamentId ||
+                (match.config.tournamentId.isEmpty() && it.name.equals(match.config.tournament, true)))
+        }
         val merged = remote.associateBy { it.id }.toMutableMap()
         pending.forEach { entity ->
             val queued = entity.toSavedMatch()
             val current = merged[queued.id]
-            if (current == null || queued.updatedAt >= current.updatedAt) merged[queued.id] = queued
+            if (current == null || queued.updatedAt >= current.updatedAt) {
+                merged[queued.id] = queued.copy(config = queued.config.copy(
+                    tournamentId = current?.config?.tournamentId ?: queued.config.tournamentId),
+                    videoId = current?.videoId.orEmpty())
+            }
         }
-        merged.values.sortedByDescending { it.createdAt }
+        merged.values.filter(::visible).sortedByDescending { it.createdAt }
     }
 
     private fun remoteMatches(): Flow<List<SavedMatch>> = callbackFlow {
@@ -421,6 +553,13 @@ class CloudScoreRepository(
     }
 
     override suspend fun saveMatch(match: SavedMatch): Long {
+        val config = match.config
+        if (match.id == 0L && config.tournamentId.isEmpty()) {
+            require(config.tournament == "Unassigned" && config.stage == MatchStage.LEAGUE) {
+                "Select an active tournament that is accepting fixtures."
+            }
+        }
+        if (match.id == 0L && config.stage != MatchStage.LEAGUE) return createPlayoffMatch(match)
         val id = if (match.id == 0L) newId() else match.id
         val ref = db.collection("matches").document(id.toString())
         val updatedAt = System.currentTimeMillis()
@@ -435,16 +574,74 @@ class CloudScoreRepository(
                         "This match changed on another device. Reload the latest score and try again."
                     }
                 }
-                transaction.set(ref, matchFields(saved, saved.revision, updatedAt))
+                if (match.id == 0L && config.tournamentId.isNotEmpty()) {
+                    advanceLeagueVersion(transaction, transaction.get(tournamentDocs.document(config.tournamentId)))
+                }
+                transaction.set(ref, matchFields(saved, saved.revision, updatedAt), SetOptions.merge())
             }.await()
         } catch (error: Exception) {
-            if (error is CancellationException || !shouldQueueMatchWrite(error)) throw error
+            if (error is CancellationException || config.tournamentId.isNotEmpty() || !shouldQueueMatchWrite(error)) throw error
             queuePending(saved)
         }
+
         return id
     }
 
+    private suspend fun createPlayoffMatch(match: SavedMatch): Long {
+        val config = match.config
+        return db.runTransaction { tx ->
+            val tournament = decodeTournament(tx.get(tournamentDocs.document(config.tournamentId)))
+            check(!tournament.deleting && !tournament.deleted) { "The tournament is no longer active." }
+            val id = tournament.slots[config.stage] ?: error("Seed the playoffs before scheduling fixtures.")
+            val ref = matchDocs.document(id.toString())
+            check(!tx.get(ref).exists()) { "This playoff fixture has already been created." }
+            val semis = if (config.stage == MatchStage.FINAL) {
+                playoffStages.filter { it != MatchStage.FINAL }.mapNotNull { stage ->
+                    val doc = tx.get(matchDocs.document(tournament.slots.getValue(stage).toString()))
+                    if (doc.exists()) decodeMatch(doc) else null
+                }
+            } else emptyList()
+            val fixture = tournament.bracket(semis).single { it.stage == config.stage }
+            val expected = setOf(fixture.first, fixture.second)
+            check(null !in expected && setOf(config.team1, config.team2) == expected) {
+                "The playoff teams changed or are not yet known. Return to the bracket."
+            }
+            tx.set(ref, matchFields(match, 1, System.currentTimeMillis()))
+            id
+        }.await()
+    }
+
+    private suspend fun assignTournament(id: Long, name: String): SavedMatch {
+        check(localSync.pendingMatch(id) == null) { "Sync the match before changing its tournament." }
+        return db.runTransaction { tx ->
+            val ref = matchDocs.document(id.toString())
+            val doc = tx.get(ref)
+            check(doc.exists()) { "Match is not available." }
+            val current = decodeMatch(doc)
+            check(current.config.tournamentId.isEmpty()) { "This match is already part of a managed tournament." }
+            val source = tx.get(tournamentDocs.document(tournamentKey(current.config.tournament)))
+            check(!source.exists() || (source.getString("status") == "active" && !source.contains("seeds"))) {
+                "This tournament is no longer accepting fixture changes."
+            }
+            val destination = if (name == "Unassigned") null else {
+                val destination = tx.get(tournamentDocs.document(tournamentKey(name)))
+                check(destination.exists()) { "Ask an admin to add this tournament first." }
+                destination
+            }
+            val cup = destination?.let(::decodeTournament)
+            val config = current.config.copy(tournament = cup?.name ?: name, tournamentId = cup?.id.orEmpty())
+            if (config == current.config) current else {
+                val updated = current.copy(config = config, revision = current.revision + 1, updatedAt = System.currentTimeMillis())
+                if (destination != null) advanceLeagueVersion(tx, destination)
+                if (source.exists() && source.id != destination?.id) advanceLeagueVersion(tx, source)
+                tx.set(ref, matchFields(updated, updated.revision, updated.updatedAt), SetOptions.merge())
+                updated
+            }
+        }.await()
+    }
+
     override suspend fun updateMatch(id: Long, change: MatchChange): SavedMatch {
+        if (change is MatchChange.SetTournament) return assignTournament(id, change.name)
         val queued = localSync.pendingMatch(id)
         if (queued != null) {
             val current = queued.toSavedMatch()
@@ -465,13 +662,14 @@ class CloudScoreRepository(
                 val updated = change.applyTo(current)
                 if (updated == current) current
                 else updated.copy(revision = current.revision + 1, updatedAt = System.currentTimeMillis()).also {
-                    transaction.set(ref, matchFields(it, it.revision, it.updatedAt))
+                    transaction.set(ref, matchFields(it, it.revision, it.updatedAt), SetOptions.merge())
                 }
             }.await()
         } catch (error: Exception) {
             if (error is CancellationException || !shouldQueueMatchWrite(error)) throw error
             val current = matches().first().firstOrNull { it.id == id }
                 ?: throw IllegalStateException("Match is not available to save offline.", error)
+            if (current.config.stage != MatchStage.LEAGUE) throw error
             val updated = change.applyTo(current).copy(
                 revision = current.revision + 1,
                 updatedAt = System.currentTimeMillis(),
@@ -493,13 +691,24 @@ class CloudScoreRepository(
             val ref = db.collection("matches").document(pending.id.toString())
             val latestUpdatedAt = db.runTransaction { transaction ->
                 val current = transaction.get(ref)
+                val match = pending.toSavedMatch()
+                val tournamentId = current.getString("tournamentId") ?: match.config.tournamentId
+                if (tournamentId.isNotEmpty()) {
+                    val tournament = transaction.get(tournamentDocs.document(tournamentId))
+                    if (tournament.getString("status") != "active") return@runTransaction pending.updatedAt
+                } else if (match.config.tournament != "Unassigned" && !current.exists()) {
+                    val id = tournamentKey(match.config.tournament)
+                    val tournament = transaction.get(tournamentDocs.document(id))
+                    if (tournament.exists()) return@runTransaction pending.updatedAt
+                }
                 val remoteUpdatedAt = current.getLong("updatedAt") ?: 0L
                 if (current.exists() && remoteUpdatedAt > pending.updatedAt) {
                     remoteUpdatedAt
                 } else {
                     val revision = if (current.exists()) (current.getLong("revision") ?: 0L) + 1 else 1L
                     val createdAt = current.getLong("createdAt") ?: pending.createdAt
-                    transaction.set(ref, matchFields(pending.toSavedMatch(), revision, pending.updatedAt, createdAt))
+                    val updated = match.copy(config = match.config.copy(tournamentId = tournamentId))
+                    transaction.set(ref, matchFields(updated, revision, pending.updatedAt, createdAt), SetOptions.merge())
                     pending.updatedAt
                 }
             }.await()
@@ -518,6 +727,8 @@ class CloudScoreRepository(
             "createdAt" to createdAt,
             "revision" to revision,
             "updatedAt" to updatedAt
+        ) + if (match.config.tournamentId.isEmpty()) emptyMap() else mapOf(
+            "tournamentId" to match.config.tournamentId, "stage" to match.config.stage.name
         )
 
     private fun shouldQueueMatchWrite(error: Throwable): Boolean {
@@ -536,12 +747,18 @@ class CloudScoreRepository(
         return false
     }
 
+    private fun tournamentKey(name: String): String =
+        MessageDigest.getInstance("SHA-256").digest(name.trim().lowercase(Locale.ROOT).toByteArray())
+            .joinToString("") { "%02x".format(it) }
+
     private fun decodeMatch(doc: DocumentSnapshot) =
         SavedMatch(doc.id.toLong(), requireNotNull(doc.getString("title")),
-            MatchJson.config(requireNotNull(doc.getString("config"))),
+            MatchJson.config(requireNotNull(doc.getString("config"))).copy(
+                tournamentId = doc.getString("tournamentId").orEmpty(),
+                stage = doc.getString("stage")?.let(MatchStage::valueOf) ?: MatchStage.LEAGUE),
             MatchJson.deliveries(requireNotNull(doc.getString("deliveries"))),
             requireNotNull(doc.getLong("createdAt")), requireNotNull(doc.getLong("revision")),
-            doc.getLong("updatedAt") ?: 0L)
+            doc.getLong("updatedAt") ?: 0L, videoId = doc.getString("videoId").orEmpty())
 
     override suspend fun savePlayer(player: PlayerProfile): Long {
         val id = if (player.id == 0L) newId() else player.id

@@ -33,6 +33,8 @@ data class ScoreUiState(
     val teamLogoError: String? = null,
     val playerSearch: String = "",
     val tournaments: List<TournamentStats> = emptyList(),
+    val managedTournaments: List<Tournament> = emptyList(),
+    val playoffSetup: PlayoffFixture? = null,
     val standings: List<TournamentStandings> = emptyList(),
     val selectedTournament: String? = null,
     val busy: Boolean = false,
@@ -56,6 +58,7 @@ data class ScoreUiState(
     val selected: MatchPresentation? get() = matches.firstOrNull { it.match.id == selectedId }
     val tournament: TournamentStats? get() = tournaments.firstOrNull { it.tournament == selectedTournament }
     val standing: TournamentStandings? get() = standings.firstOrNull { it.tournament == selectedTournament }
+    val managedTournament: Tournament? get() = managedTournaments.firstOrNull { it.name == selectedTournament }
     val filteredPlayers: List<PlayerProfile> get() = filterPlayers(players, playerSearch)
     val teams: List<String> get() = (savedTeams + registeredTeams(players))
         .distinctBy { it.trim().lowercase(java.util.Locale.ROOT) }.sortedWith(String.CASE_INSENSITIVE_ORDER)
@@ -109,18 +112,33 @@ class ScoreViewModel(
             }
         }
         viewModelScope.launch {
-            repository.matches()
-                .map { matches ->
-                    Triple(matches.map { MatchPresentation(it, Cricket.calculate(it.config, it.deliveries)) },
-                        TournamentStatistics.calculate(matches), TournamentTable.calculate(matches))
+            combine(repository.matches(), cloud?.tournaments() ?: flowOf(emptyList())) { matches, tournaments ->
+                val active = tournaments.filterNot { it.deleted || it.deleting }
+                val canonical = matches.map { match ->
+                    val cup = active.firstOrNull { it.id == match.config.tournamentId ||
+                        (match.config.tournamentId.isEmpty() && it.name.equals(match.config.tournament, true)) }
+                    if (cup == null) match else match.copy(config = match.config.copy(tournament = cup.name))
                 }
+                canonical to tournaments
+            }
                 .catch { error -> mutableState.update { it.copy(loading = false, loadError = "Could not load matches: ${error.message}") } }
-                .collect { (cards, tournaments, standings) ->
+                .collect { (matches, managed) ->
+                    val active = managed.filterNot { it.deleted || it.deleting }
+                    val stats = TournamentStatistics.calculate(matches)
+                    val tables = TournamentTable.calculate(matches)
+                    val tournaments = (stats + active.filter { cup -> stats.none { it.tournament == cup.name } }
+                        .map { TournamentStats(it.name, 0, emptyList()) }).sortedBy { it.tournament.lowercase() }
+                    val standings = (tables + active.filter { cup -> tables.none { it.tournament == cup.name } }
+                        .map { TournamentStandings(it.name, emptyList()) }).sortedBy { it.tournament.lowercase() }
                     mutableState.update { state ->
-                        state.copy(matches = cards, tournaments = tournaments, standings = standings, loading = false,
+                        state.copy(matches = matches.map { MatchPresentation(it, Cricket.calculate(it.config, it.deliveries)) },
+                            managedTournaments = managed.filterNot { it.deleted }, tournaments = tournaments,
+                            standings = standings, loading = false,
                             selectedTournament = tournaments.firstOrNull {
                                 it.tournament.equals(state.selectedTournament, ignoreCase = true)
-                            }?.tournament ?: tournaments.firstOrNull()?.tournament)
+                            }?.tournament ?: tournaments.firstOrNull()?.tournament,
+                            screen = if (state.screen == Screen.MATCH && matches.none { it.id == state.selectedId })
+                                Screen.MATCHES else state.screen)
                     }
                 }
         }
@@ -222,11 +240,11 @@ class ScoreViewModel(
     }
 
     fun navigate(screen: Screen) {
-        mutableState.update { it.copy(screen = screen) }
+        mutableState.update { it.copy(screen = screen, playoffSetup = null) }
     }
 
     fun openMatch(id: Long) {
-        mutableState.update { it.copy(selectedId = id, screen = Screen.MATCH) }
+        mutableState.update { it.copy(selectedId = id, screen = Screen.MATCH, playoffSetup = null) }
     }
 
     fun openPlayerEditor(id: Long = 0) {
@@ -326,8 +344,62 @@ class ScoreViewModel(
         mutableState.update { it.copy(selectedTournament = tournament) }
     }
 
+    fun createTournament(name: String) {
+        val online = cloud ?: return
+        if (!state.value.admin) return message("Admin access is required.")
+        save(requireScorer = false) {
+            val id = online.createTournament(name)
+            val updated = mutableState.first { it.managedTournaments.any { cup -> cup.id == id } || it.loadError != null }
+            updated.managedTournaments.firstOrNull { it.id == id }?.let { selectTournament(it.name) }
+        }
+    }
+
+    fun deleteTournament(id: String) {
+        val online = cloud ?: return
+        if (!state.value.admin) return message("Admin access is required.")
+        save(requireScorer = false) {
+            online.deleteTournament(id)
+            message("Tournament and its match scorecards deleted.")
+        }
+    }
+
+    fun seedPlayoffs(id: String) {
+        val online = cloud ?: return
+        if (!state.value.admin) return message("Admin access is required.")
+        if (state.value.matches.any { it.match.pendingSync && it.match.config.tournament == state.value.selectedTournament }) {
+            return message("Wait for league scores to sync before seeding playoffs.")
+        }
+        save(requireScorer = false) { online.seedPlayoffs(id) }
+    }
+
+    fun schedulePlayoff(stage: MatchStage) {
+        val current = state.value
+        if (!current.approved) return message("Scorer access is required.")
+        val fixture = current.managedTournament?.bracket(current.matches.map { it.match })
+            ?.firstOrNull { it.stage == stage && it.match == null && it.first != null && it.second != null }
+            ?: return message("This playoff fixture isn't ready to schedule.")
+        mutableState.update { it.copy(screen = Screen.SETUP, playoffSetup = fixture) }
+    }
+
+    fun resolvePlayoffTie(winner: String) {
+        val match = state.value.selected?.match ?: return
+        if (!state.value.approved) return message("Scorer access is required.")
+        updateMatch(match, MatchChange.ResolvePlayoffTie(match, winner))
+    }
+
+    fun publishVideo(link: String) {
+        val online = cloud ?: return
+        val current = state.value
+        if (!current.admin && !current.approved) return message("Scorer or admin access is required.")
+        val id = current.selected?.match?.id ?: return
+        val videoId = if (link.isBlank()) "" else YouTubeVideo.parse(link)
+            ?: return message("Enter a YouTube Live URL or video ID.")
+        save(requireScorer = false) { online.setLiveVideo(id, videoId) }
+    }
+
     fun assignTournament(name: String) {
         val match = state.value.selected?.match ?: return message("Match is not available.")
+        if (match.config.tournamentId.isNotEmpty()) return message("This match is already part of a managed tournament.")
         val tournament = name.trim().ifEmpty { "Unassigned" }
         if (tournament != match.config.tournament) updateMatch(match, MatchChange.SetTournament(tournament))
     }
@@ -338,7 +410,15 @@ class ScoreViewModel(
         save {
             val match = SavedMatch(title = "${config.team1} vs ${config.team2}", config = config)
             val id = repository.saveMatch(match)
-            mutableState.first { state -> state.matches.any { it.match.id == id } || state.loadError != null }
+            val latest = mutableState.first { state ->
+                state.matches.any { it.match.id == id } || state.loadError != null ||
+                    (config.tournamentId.isNotEmpty() &&
+                        state.managedTournaments.none { it.id == config.tournamentId && !it.deleting })
+            }
+            if (latest.matches.none { it.match.id == id }) {
+                if (latest.loadError == null) message("The tournament is no longer active.")
+                return@save
+            }
             if (state.value.matches.firstOrNull { it.match.id == id }?.match?.pendingSync == true) {
                 message("Match saved on this device. It will sync to Firestore when writes are available.")
             }
@@ -349,8 +429,8 @@ class ScoreViewModel(
     fun createTeamMatch(team1: String, team2: String, count: String, selected1: List<Long>, selected2: List<Long>,
                         overs: String, tournament: String, team2First: Boolean) {
         val snapshot = state.value
-        val first = snapshot.teams.firstOrNull { it == team1 } ?: return message("Select the first team.")
-        val second = snapshot.teams.firstOrNull { it == team2 } ?: return message("Select the second team.")
+        val first = snapshot.teams.firstOrNull { it.equals(team1, true) } ?: return message("Select the first team.")
+        val second = snapshot.teams.firstOrNull { it.equals(team2, true) } ?: return message("Select the second team.")
         if (first.equals(second, true)) return message("Select two different teams.")
         val size = count.toIntOrNull()
         if (size == null || size !in 2..11) return message("Enter 2 to 11 players per team.")
@@ -363,8 +443,17 @@ class ScoreViewModel(
         }
         val roster1 = roster(first, selected1) ?: return message("$first needs $size playing members. Update the team or select players.")
         val roster2 = roster(second, selected2) ?: return message("$second needs $size playing members. Update the team or select players.")
-        createMatch(MatchSetup(first, second, roster1.joinToString("\n") { it.name },
-            roster2.joinToString("\n") { it.name }, overs, "", tournament, team2BatsFirst = team2First, manualSelection = true))
+        val fixture = snapshot.playoffSetup
+        val cup = snapshot.managedTournaments.firstOrNull {
+            it.name == tournament && !it.deleting && (fixture != null || it.seeds.isEmpty())
+        }
+        if (fixture != null && (cup == null || !first.equals(fixture.first, true) || !second.equals(fixture.second, true))) {
+            return message("Use the teams from the playoff bracket.")
+        }
+        createMatch(MatchSetup(fixture?.first ?: first, fixture?.second ?: second, roster1.joinToString("\n") { it.name },
+            roster2.joinToString("\n") { it.name }, overs, "", cup?.name ?: tournament,
+            team2BatsFirst = team2First, manualSelection = true, tournamentId = cup?.id.orEmpty(),
+            stage = fixture?.stage ?: MatchStage.LEAGUE))
     }
 
     fun savePlayer(player: PlayerProfile) = savePlayer(player, returnToPlayers = false)
@@ -423,7 +512,7 @@ class ScoreViewModel(
         val updated = mutableState.first { state ->
             state.matches.any {
                 it.match.id == match.id && if (cloud != null) it.match.revision >= match.revision else it.match == match
-            } || state.loadError != null
+            } || state.loadError != null || state.matches.none { it.match.id == match.id }
         }
         val actual = updated.matches.firstOrNull { it.match.id == match.id }?.match
         if (actual != null && (actual.config != match.config || actual.deliveries != match.deliveries)) {
@@ -435,10 +524,10 @@ class ScoreViewModel(
         messages.trySend(text)
     }
 
-    private fun save(action: suspend () -> Unit) {
+    private fun save(requireScorer: Boolean = true, action: suspend () -> Unit) {
         if (state.value.busy || state.value.loadError != null) return
         if (cloud == null && demo == null) return message("Firebase must be configured and scorer access approved to make changes.")
-        if (!state.value.approved) return message("Sign in with an approved scorer account to make changes.")
+        if (requireScorer && !state.value.approved) return message("Sign in with an approved scorer account to make changes.")
         mutableState.update { it.copy(busy = true) }
         viewModelScope.launch {
             try {

@@ -16,7 +16,10 @@ data class MatchConfig(
     val overs: Int,
     val powerOvers: Set<Int>,
     val tournament: String = "Unassigned",
-    val manualSelection: Boolean = false
+    val manualSelection: Boolean = false,
+    val tournamentId: String = "",
+    val stage: MatchStage = MatchStage.LEAGUE,
+    val tieWinner: String = ""
 )
 
 data class Delivery(

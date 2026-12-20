@@ -10,7 +10,8 @@ CricScore helps you manage teams, score matches, and follow tournament standings
 - **Detailed match views:** Switch between Live, Scorecard, Squads, and Overs.
 - **Scoring corrections:** Edit or undo deliveries, with scores and statistics recalculated.
 - **Team and player management:** Create profiles, manage team membership, and select playing squads.
-- **Tournament standings:** Track points and net run rate across completed matches.
+- **Tournaments:** Admin-only creation and deletion, league standings, and a top-four playoff bracket.
+- **Live match video:** Share a YouTube Live broadcast with viewers in the match's Video tab.
 - **Player statistics and rankings:** Compare batting and bowling performances.
 - **Custom power overs:** Double runs and apply a five-run team penalty for each wicket.
 - **Shared live scores:** Use Firestore to publish matches for viewers without requiring sign-in.
@@ -138,8 +139,8 @@ Administrator access is granted by the UID document, not by a particular email a
 |---|---|
 | Viewer | View published scores and profiles without signing in |
 | Registered user | Verify their email and request scorer access |
-| Approved scorer | Score matches and manage players and teams |
-| Administrator | Review requests, approve or reject scorers, and revoke scorer access |
+| Approved scorer | Score matches, manage players and teams, and publish match video |
+| Administrator | Manage scorer access, create or delete tournaments, seed playoffs, and publish match video |
 
 Use **Login as scorer or admin** on Home or in the toolbar menu. A registered user must verify their email before requesting scorer access. Administrators manage requests through **Manage scorers**.
 
@@ -151,7 +152,7 @@ Firestore rules enforce permissions independently of the interface. Only approve
 
 ### Navigation
 
-The bottom navigation provides **Home**, **Matches**, and **Teams**. Home contains shortcuts to **Points table**, **Players**, **Stats**, and **Ranking**. Account options are available from the Home toolbar menu.
+The bottom navigation provides **Home**, **Matches**, and **Teams**. Home contains shortcuts to **Tournaments**, **Players**, **Stats**, and **Ranking**. Account options are available from the Home toolbar menu.
 
 ### Manage teams and players
 
@@ -171,7 +172,7 @@ Deleting a team retains player profiles and historical match rosters while clear
 
 1. Choose two registered teams, **2-11 players per side**, and which team bats first.
 2. Select exactly the requested number of playing members if a team has a larger roster.
-3. Optionally enter a tournament name. A blank name places the match under **Unassigned**; it can be changed later.
+3. Choose an active tournament to create a league match, or leave the match **Unassigned**. An approved scorer can attach an existing unassigned match to a tournament before playoffs are seeded.
 4. Select the striker and non-striker at the beginning of each innings.
 5. At the start of each over, select the bowler. Overs are normal by default; you may choose one power over per innings.
 6. Record deliveries and select a new batter after a wicket when another delivery is needed.
@@ -184,8 +185,13 @@ Batting order is chosen during play, not determined by roster order.
 | Scorecard | Batting and bowling figures |
 | Squads | The match's selected players |
 | Overs | Completed overs and the current in-progress over |
+| Video | Shared YouTube Live player and a link to watch on YouTube (Firebase only) |
 
 Over summaries include wides, no-balls, and any power-over deductions. Delivery badges highlight boundaries, extras, and wickets using the actual team-score change: a four in a power over appears as **8**. Wickets take color precedence, while badges still show extras.
+
+### Broadcast live video
+
+Start a public or unlisted stream using a YouTube channel with live streaming enabled, then paste its URL or video ID in **Match → Video → Publish video** as an approved scorer or admin. All viewers of the match can watch without signing in to CricScore. If YouTube blocks embedded playback, viewers can choose **Watch on YouTube**. Remove video clears the link for viewers; end the broadcast in YouTube separately. CricScore does not capture or upload camera video, and an unlisted stream link shared here is publicly readable.
 
 ### Correct a delivery
 
@@ -224,7 +230,7 @@ Older matches retain their original roster-order batting and preset power-over r
 
 ### Points table
 
-Open **Points table** on Home to select a tournament and view its matches and standings. Teams appear once included in a match, even before it finishes.
+Open **Tournaments** on Home to select a tournament and view its matches and league standings. Teams appear once included in a league match, even before it finishes.
 
 | Result | Points |
 |---|---|
@@ -232,7 +238,7 @@ Open **Points table** on Home to select a tournament and view its matches and st
 | Tie | 1 |
 | Loss | 0 |
 
-Teams are ordered by points, then net run rate (NRR), then name. Only completed matches contribute points or NRR.
+Teams are ordered by points, then net run rate (NRR), then name. Only completed **league** matches contribute points or NRR; playoff matches never do.
 
 ```text
 NRR = (total runs scored * 6 / total legal balls faced)
@@ -241,9 +247,17 @@ NRR = (total runs scored * 6 / total legal balls faced)
 
 NRR uses team totals including power-over adjustments. An all-out innings uses its full scheduled overs; a successful chase uses the actual legal balls faced. NRR is unavailable when either aggregate ball count is zero. No-result matches and revised targets are not supported.
 
+### Manage tournaments and playoffs
+
+With the updated Firestore rules deployed, admins can select **Add tournament** on the Tournaments screen. For older tournaments created from match labels, select the existing tournament and choose **Manage** to enable scheduling and playoffs without losing its scores.
+
+Once league fixtures are completed and synced, an admin chooses **Seed playoffs**. The top four are fixed into semifinals (1 vs 4 and 2 vs 3). Scorers set up each fixture from the bracket, and completed semifinal winners fill the final; the final winner appears as champion. If a playoff is tied, record the winner of the tie-break played outside the scorecard. Semifinal scores lock when the final is created. Tournament creation, playoff scoring, and bracket scheduling require a connection.
+
+**Delete tournament** permanently removes its league and playoff scorecards, video links, standings, and tournament player stats; it leaves player profiles and teams intact. If interrupted, an admin can use **Resume deletion**. A deletion marker prevents pending scores from recreating the tournament and reserves its old name. Update all scorer devices before deleting a tournament.
+
 ### Player statistics
 
-Statistics and rankings use **completed matches only** and recalculate after scoring, undo, or tournament reassignment. They use the scorecard's doubled power-over runs and bowling figures.
+Statistics and rankings use **completed league and playoff matches** for the selected tournament and recalculate after scoring, undo, or tournament assignment. They use the scorecard's doubled power-over runs and bowling figures.
 
 | Metric | Calculation or qualification |
 |---|---|

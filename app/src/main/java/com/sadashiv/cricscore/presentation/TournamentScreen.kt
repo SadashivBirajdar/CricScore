@@ -37,7 +37,7 @@ fun TournamentScreen(tournaments: List<TournamentStats>, selected: TournamentSta
                 onClick = { onSelect(tournament.tournament) }, label = { Text(tournament.tournament) })
         }
     }
-    Text("${selected.completedMatches} completed ${if (selected.completedMatches == 1) "match" else "matches"} · Live matches excluded")
+    Text("${selected.completedMatches} completed ${if (selected.completedMatches == 1) "match" else "matches"} · League and playoffs")
     if (ranking) RankingContent(selected.players) else StatsContent(selected.players)
 }
 

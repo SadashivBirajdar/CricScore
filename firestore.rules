@@ -10,21 +10,94 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/scorers/$(request.auth.uid));
     }
     function matchData(d) {
-      return d.keys().hasOnly(['title', 'config', 'deliveries', 'createdAt', 'revision', 'updatedAt']) &&
+      return d.keys().hasOnly(['title', 'config', 'deliveries', 'createdAt', 'revision', 'updatedAt',
+          'tournamentId', 'stage', 'videoId']) &&
         d.title is string && d.title.size() <= 300 &&
         d.config is string && d.config.size() <= 30000 &&
         d.deliveries is string && d.deliveries.size() <= 800000 &&
         d.createdAt is int && d.revision is int &&
-        (!('updatedAt' in d) || d.updatedAt is int);
+        (!('updatedAt' in d) || d.updatedAt is int) &&
+        (!('videoId' in d) || (d.videoId is string && d.videoId.matches('^([A-Za-z0-9_-]{11})?$'))) &&
+        ((!('tournamentId' in d) && !('stage' in d)) ||
+          (d.tournamentId is string && d.tournamentId.matches('^[a-f0-9]{64}$') &&
+            d.stage in ['LEAGUE', 'SEMI_1', 'SEMI_2', 'FINAL']));
+    }
+    function tournament(id) {
+      return get(/databases/$(database)/documents/tournaments/$(id)).data;
+    }
+    function activeMatch(d) {
+      return !('tournamentId' in d) || tournament(d.tournamentId).status == 'active';
+    }
+    function matchExists(id) {
+      return exists(/databases/$(database)/documents/matches/$(id));
+    }
+    function leagueVersionAdvanced(id, cup) {
+      return getAfter(/databases/$(database)/documents/tournaments/$(id)).data.leagueVersion ==
+        cup.get('leagueVersion', 0) + 1;
+    }
+    function tournamentFixture(d, id) {
+      let cup = tournament(d.tournamentId);
+      return cup.status == 'active' &&
+        ((d.stage == 'LEAGUE' && !('seeds' in cup) && leagueVersionAdvanced(d.tournamentId, cup)) ||
+          (d.stage != 'LEAGUE' && cup.get(d.stage, '') == id &&
+            (d.stage != 'FINAL' || (matchExists(cup.SEMI_1) && matchExists(cup.SEMI_2)))));
+    }
+    function scoreUpdate(d, previous) {
+      return scorer() && activeMatch(previous) &&
+        d.diff(previous).affectedKeys().hasOnly(['title', 'config', 'deliveries', 'revision', 'updatedAt']) &&
+        d.revision == previous.revision + 1 &&
+        (!(previous.get('stage', 'LEAGUE') in ['SEMI_1', 'SEMI_2']) ||
+          !matchExists(tournament(previous.tournamentId).FINAL));
+    }
+    function legacyAssociation(d, previous) {
+      return !('tournamentId' in previous) && 'tournamentId' in d && d.stage == 'LEAGUE' &&
+        ((admin() && d.diff(previous).affectedKeys().hasOnly(['tournamentId', 'stage']) &&
+          tournament(d.tournamentId).status == 'deleting') ||
+         (scorer() && d.diff(previous).affectedKeys().hasOnly(['tournamentId', 'stage', 'config', 'revision', 'updatedAt']) &&
+          d.revision == previous.revision + 1 && tournament(d.tournamentId).status == 'active' &&
+          !('seeds' in tournament(d.tournamentId)) && leagueVersionAdvanced(d.tournamentId, tournament(d.tournamentId))));
+    }
+    function seedData(d) {
+      return d.seeds is list && d.seeds.size() == 4 && d.seeds.toSet().size() == 4 &&
+        d.seeds[0] is string && d.seeds[1] is string && d.seeds[2] is string && d.seeds[3] is string &&
+        d.SEMI_1 is string && d.SEMI_1.matches('^[1-9][0-9]{0,17}$') &&
+        d.SEMI_2 is string && d.SEMI_2.matches('^[1-9][0-9]{0,17}$') &&
+        d.FINAL is string && d.FINAL.matches('^[1-9][0-9]{0,17}$') &&
+        d.SEMI_1 != d.SEMI_2 && d.SEMI_1 != d.FINAL && d.SEMI_2 != d.FINAL;
+    }
+    match /tournaments/{id} {
+      allow read: if true;
+      allow create: if admin() && id.matches('^[a-f0-9]{64}$') &&
+        request.resource.data.keys().hasOnly(['name', 'status']) &&
+        request.resource.data.name is string && request.resource.data.name.size() > 0 &&
+        request.resource.data.name.size() <= 120 &&
+        request.resource.data.status == 'active';
+      allow update: if admin() &&
+        ((request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) &&
+          resource.data.status == 'active' && request.resource.data.status == 'deleting') ||
+         (resource.data.status == 'deleting' && request.resource.data.status == 'deleted' &&
+          request.resource.data.keys().hasOnly(['name', 'status']) &&
+          request.resource.data.name == resource.data.name) ||
+         (resource.data.status == 'active' && !('seeds' in resource.data) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['seeds', 'SEMI_1', 'SEMI_2', 'FINAL']) &&
+          seedData(request.resource.data)));
+      allow update: if scorer() && resource.data.status == 'active' && !('seeds' in resource.data) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['leagueVersion']) &&
+        request.resource.data.leagueVersion == resource.data.get('leagueVersion', 0) + 1;
+      allow delete: if false;
     }
     match /matches/{id} {
       allow read: if true;
       allow create: if scorer() && id.matches('^[1-9][0-9]{0,17}$') &&
-        matchData(request.resource.data) && request.resource.data.revision == 1;
-      allow update: if scorer() && matchData(request.resource.data) &&
-        request.resource.data.revision == resource.data.revision + 1 &&
-        request.resource.data.createdAt == resource.data.createdAt;
-      allow delete: if false;
+        matchData(request.resource.data) && request.resource.data.revision == 1 &&
+        !('videoId' in request.resource.data) &&
+        (!('tournamentId' in request.resource.data) || tournamentFixture(request.resource.data, id));
+      allow update: if matchData(request.resource.data) &&
+        (scoreUpdate(request.resource.data, resource.data) || legacyAssociation(request.resource.data, resource.data) ||
+          ((scorer() || admin()) && activeMatch(resource.data) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['videoId'])));
+      allow delete: if admin() && 'tournamentId' in resource.data &&
+        tournament(resource.data.tournamentId).status == 'deleting';
     }
     match /players/{id} {
       allow read: if true;

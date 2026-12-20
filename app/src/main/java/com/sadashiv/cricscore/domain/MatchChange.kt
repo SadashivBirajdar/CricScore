@@ -8,6 +8,18 @@ sealed interface MatchChange {
             current.copy(config = current.config.copy(tournament = name))
     }
 
+    data class ResolvePlayoffTie(val base: SavedMatch, val winner: String) : MatchChange {
+        override fun applyTo(current: SavedMatch): SavedMatch {
+            val config = current.config
+            val score = Cricket.calculate(config, current.deliveries)
+            require(config.stage != MatchStage.LEAGUE && current.deliveries == base.deliveries &&
+                config.tieWinner == base.config.tieWinner && score.isTie && winner in listOf(config.team1, config.team2)) {
+                "Only a completed, tied playoff can be decided by a tie-break."
+            }
+            return current.copy(config = config.copy(tieWinner = winner))
+        }
+    }
+
     data class RecordDelivery(val base: SavedMatch, val ball: Delivery) : MatchChange {
         override fun applyTo(current: SavedMatch): SavedMatch {
             require(current.deliveries.size >= base.deliveries.size &&
@@ -34,7 +46,7 @@ sealed interface MatchChange {
             require(current.deliveries == base.deliveries && current.deliveries.isNotEmpty()) {
                 "The last delivery changed. Review the latest score before undoing."
             }
-            return current.copy(deliveries = current.deliveries.dropLast(1))
+            return current.copy(deliveries = current.deliveries.dropLast(1), config = current.config.copy(tieWinner = ""))
         }
     }
 
@@ -45,7 +57,7 @@ sealed interface MatchChange {
             }
             val previous = current.deliveries.dropLast(1)
             requireValid(current.config, Cricket.calculate(current.config, previous), replacement)
-            return current.copy(deliveries = previous + replacement)
+            return current.copy(deliveries = previous + replacement, config = current.config.copy(tieWinner = ""))
         }
     }
 }

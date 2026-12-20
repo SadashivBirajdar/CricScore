@@ -13,7 +13,8 @@ data class SavedMatch(
     val createdAt: Long = System.currentTimeMillis(),
     val revision: Long = 0,
     val updatedAt: Long = 0,
-    val pendingSync: Boolean = false
+    val pendingSync: Boolean = false,
+    val videoId: String = ""
 )
 
 data class PlayerProfile(
@@ -72,6 +73,11 @@ interface DemoLogin {
 }
 
 interface OnlineScoreRepository : ScoreRepository {
+    fun tournaments(): Flow<List<Tournament>> = flowOf(emptyList())
+    suspend fun createTournament(name: String): String = error("Tournaments are not supported.")
+    suspend fun deleteTournament(id: String) { error("Tournaments are not supported.") }
+    suspend fun seedPlayoffs(id: String) { error("Playoffs are not supported.") }
+    suspend fun setLiveVideo(id: Long, videoId: String) { error("Live video is not supported.") }
     val showingCache: StateFlow<Boolean?>
     fun schedulePendingMatchSync() {}
     fun access(): Flow<CloudAccess>

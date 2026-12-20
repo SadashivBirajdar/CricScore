@@ -169,7 +169,9 @@ internal object MatchJson {
         .put("team1", config.team1).put("team2", config.team2)
         .put("players1", JSONArray(config.players1)).put("players2", JSONArray(config.players2))
         .put("overs", config.overs).put("powerOvers", JSONArray(config.powerOvers.sorted()))
-        .put("tournament", config.tournament).put("manualSelection", config.manualSelection).toString()
+        .put("tournament", config.tournament).put("manualSelection", config.manualSelection)
+        .put("tournamentId", config.tournamentId).put("stage", config.stage.name)
+        .put("tieWinner", config.tieWinner).toString()
 
     fun config(value: String): MatchConfig {
         val json = JSONObject(value)
@@ -178,7 +180,8 @@ internal object MatchJson {
             json.getInt("overs"), (0 until json.getJSONArray("powerOvers").length())
                 .map { json.getJSONArray("powerOvers").getInt(it) }.toSet(),
             json.optString("tournament", "Unassigned").trim().ifEmpty { "Unassigned" },
-            json.optBoolean("manualSelection", false))
+            json.optBoolean("manualSelection", false), json.optString("tournamentId"),
+            MatchStage.valueOf(json.optString("stage", MatchStage.LEAGUE.name)), json.optString("tieWinner"))
     }
 
     fun encode(deliveries: List<Delivery>): String = JSONArray().apply {

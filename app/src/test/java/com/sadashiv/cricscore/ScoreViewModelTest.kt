@@ -266,6 +266,30 @@ class ScoreViewModelTest {
         assertEquals(listOf("B1", "B2"), repo.matchData.value.single().config.players2)
     }
 
+    @Test fun tournamentManagementRequiresAdminButNotScorerApproval() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val repo = FakeOnlineRepository()
+        repo.accessData.value = CloudAccess("scorer@example.com", approved = true)
+        val vm = ScoreViewModel(repo)
+        advanceUntilIdle()
+        vm.createTournament("Cup")
+        assertEquals("Admin access is required.", vm.events.first())
+        vm.deleteTournament("cup")
+        assertEquals("Admin access is required.", vm.events.first())
+        assertTrue(repo.actions.isEmpty())
+
+        repo.accessData.value = CloudAccess("admin@example.com", admin = true)
+        advanceUntilIdle()
+        vm.createTournament("Cup")
+        advanceUntilIdle()
+        assertEquals("Cup", vm.state.value.tournament?.tournament)
+        assertEquals(0, vm.state.value.tournament?.completedMatches)
+        vm.deleteTournament("cup")
+        advanceUntilIdle()
+        assertNull(vm.state.value.tournament)
+        assertEquals(listOf("create-tournament:Cup", "delete-tournament:cup"), repo.actions)
+    }
+
     @Test fun tournamentReassignmentPersistsAndUpdatesSelection() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val repo = FakeRepository()
@@ -718,6 +742,7 @@ class ScoreViewModelTest {
 
     private class FakeOnlineRepository : OnlineScoreRepository {
         val matchData = MutableStateFlow<List<SavedMatch>>(emptyList())
+        val tournamentData = MutableStateFlow<List<Tournament>>(emptyList())
         val teamData = MutableStateFlow<List<String>>(emptyList())
         val accessData = MutableStateFlow(CloudAccess())
         val requestData = MutableStateFlow<List<ScorerAccount>>(emptyList())
@@ -726,6 +751,17 @@ class ScoreViewModelTest {
         override val showingCache = MutableStateFlow<Boolean?>(null)
         var serverMatch: SavedMatch? = null
         override fun matches() = matchData
+        override fun tournaments() = tournamentData
+        override suspend fun createTournament(name: String): String {
+            actions.add("create-tournament:$name")
+            val id = name.lowercase()
+            tournamentData.value += Tournament(id, name)
+            return id
+        }
+        override suspend fun deleteTournament(id: String) {
+            actions.add("delete-tournament:$id")
+            tournamentData.value = tournamentData.value.filterNot { it.id == id }
+        }
         override fun teams() = teamData
         override suspend fun createTeam(name: String): Boolean {
             if (teamData.value.any { it.equals(name, true) }) return false
