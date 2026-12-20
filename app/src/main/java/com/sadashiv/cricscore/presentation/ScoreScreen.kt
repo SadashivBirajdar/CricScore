@@ -35,9 +35,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sadashiv.cricscore.R
+import com.sadashiv.cricscore.data.PlayerPhoto
 import com.sadashiv.cricscore.domain.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -858,23 +860,40 @@ private fun PlayerSearchField(search: String, onSearch: (String) -> Unit) {
 }
 
 @Composable
-private fun PlayerEditor(player: PlayerProfile?, onBack: () -> Unit, onSave: (PlayerProfile) -> Unit, busy: Boolean) {
+private fun PlayerEditor(player: PlayerProfile?, onBack: () -> Unit, onSave: (PlayerProfile, String?) -> Unit, busy: Boolean) {
     val id = player?.id ?: 0L
     var name by rememberSaveable(id) { mutableStateOf(player?.name.orEmpty()) }
     var role by rememberSaveable(id) { mutableStateOf(player?.role.orEmpty()) }
-    var logoUri by rememberSaveable(id) { mutableStateOf(player?.logoUri.orEmpty()) }
-    var photoError by remember { mutableStateOf<String?>(null) }
+    var photoChange by rememberSaveable(id) { mutableStateOf<String?>(null) }
+    val logoUri = photoChange ?: player?.logoUri.orEmpty()
+    var photoError by remember(id) { mutableStateOf<String?>(null) }
+    var loadingPhoto by remember(id) { mutableStateOf(false) }
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val logoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             try {
                 context.contentResolver.takePersistableUriPermission(
                     uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
-                logoUri = uri.toString()
-                photoError = null
-            } catch (error: SecurityException) {
-                photoError = "Could not access the selected photo: ${error.localizedMessage ?: "permission denied"}"
+            } catch (_: SecurityException) {
+                // The picker can grant temporary access even when permanent access is unavailable.
+            }
+            loadingPhoto = true
+            photoError = null
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) { PlayerPhoto.decode(context, uri).recycle() }
+                    photoChange = uri.toString()
+                } catch (error: java.io.IOException) {
+                    photoError = "Could not read the selected photo. Choose a different image."
+                } catch (error: SecurityException) {
+                    photoError = "Could not access the selected photo. Try selecting it again."
+                } catch (error: IllegalStateException) {
+                    photoError = error.message ?: "Could not open the selected photo."
+                } finally {
+                    loadingPhoto = false
+                }
             }
         }
     }
@@ -882,10 +901,13 @@ private fun PlayerEditor(player: PlayerProfile?, onBack: () -> Unit, onSave: (Pl
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         PlayerAvatar(name, logoUri, Modifier.size(80.dp))
         Column {
-            OutlinedButton(enabled = !busy, onClick = {
-                logoPicker.launch(arrayOf("image/jpeg", "image/png", "image/webp"))
-            }) { Text(if (logoUri.isBlank()) "Add player photo" else "Change photo") }
-            if (logoUri.isNotBlank()) TextButton(enabled = !busy, onClick = { logoUri = "" }) {
+            OutlinedButton(enabled = !busy && !loadingPhoto, onClick = {
+                logoPicker.launch(arrayOf("image/*"))
+            }) { Text(if (loadingPhoto) "Opening photo..." else if (logoUri.isBlank()) "Add player photo" else "Change photo") }
+            if (logoUri.isNotBlank()) TextButton(enabled = !busy && !loadingPhoto, onClick = {
+                photoChange = ""
+                photoError = null
+            }) {
                 Text("Remove photo")
             }
         }
@@ -896,8 +918,8 @@ private fun PlayerEditor(player: PlayerProfile?, onBack: () -> Unit, onSave: (Pl
     OutlinedTextField(role, { role = it }, label = { Text("Role (optional)") }, modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !busy)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(onClick = onBack) { Text("Back") }
-        Button(enabled = !busy && name.isNotBlank(), onClick = {
-            onSave(PlayerProfile(id, name, player?.team.orEmpty(), role, logoUri))
+        Button(enabled = !busy && !loadingPhoto && name.isNotBlank(), onClick = {
+            onSave(PlayerProfile(id, name, player?.team.orEmpty(), role, logoUri), photoChange)
         }) {
             Text(if (id == 0L) "Add player" else "Save player")
         }
@@ -910,7 +932,9 @@ private fun PlayerAvatar(name: String, uri: String, modifier: Modifier = Modifie
     val bitmap by produceState<android.graphics.Bitmap?>(initialValue = null, uri) {
         value = if (uri.isBlank()) null else withContext(Dispatchers.IO) {
             try {
-                loadTeamLogo(context, uri)
+                val source = Uri.parse(uri)
+                if (source.scheme == "content" || source.scheme == "file") PlayerPhoto.decode(context, source)
+                else loadTeamLogo(context, uri)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 null

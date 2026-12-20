@@ -122,7 +122,7 @@ Deploy the current rules before using online team management, including renaming
 
 The seven bundled team logos are defaults for Royals, Phoenix, Mavericks, Lions, Knights, Kingsmen, and Warrior. An approved scorer can add, replace, or remove a team logo in **Teams → Edit**. Custom logos are stored in Firebase Storage and their references are shared through Firestore; in local demo mode, custom logos are saved only on that device. Other teams can also use custom logos.
 
-Player profiles show an initials placeholder until a scorer adds a photo in the player editor. Custom player photos are stored in Firebase Storage and shared across devices in Firebase builds; in local demo mode, they remain on that device. Photos must be JPEG, PNG, or WebP and no larger than 5 MB.
+Player profiles show initials until a scorer selects a photo from the gallery in the player editor and taps **Save player**. CricScore previews supported images and resizes them to JPEG before saving. Custom player photos are shared through Firebase Storage in Firebase builds; in local demo mode, they remain on that device.
 
 ### 3. Bootstrap the first administrator
 

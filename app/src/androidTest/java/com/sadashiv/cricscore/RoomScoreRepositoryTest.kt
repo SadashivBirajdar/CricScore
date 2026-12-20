@@ -1,5 +1,8 @@
 package com.sadashiv.cricscore
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.sadashiv.cricscore.data.RoomScoreRepository
@@ -13,10 +16,52 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
 import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class RoomScoreRepositoryTest {
+    @Test fun playerPhotoIsResizedReplacedAndRemoved() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "score-photo-${UUID.randomUUID()}.db"
+        val database = ScoreDatabase.build(context, name)
+        val source = File.createTempFile("player-photo-", ".png", context.cacheDir)
+        var id: Long? = null
+        val repository = RoomScoreRepository(database.scores(), context)
+        try {
+            val bitmap = Bitmap.createBitmap(1600, 800, Bitmap.Config.ARGB_8888)
+            try {
+                source.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            } finally {
+                bitmap.recycle()
+            }
+            val input = Uri.fromFile(source).toString()
+            val playerId = repository.savePlayer(PlayerProfile(name = "Photo test", team = "", role = "", logoUri = input))
+            id = playerId
+            val original = repository.players().first().single { it.id == playerId }.logoUri
+            val originalFile = File(checkNotNull(Uri.parse(original).path))
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(originalFile.path, bounds)
+            assertEquals("image/jpeg", bounds.outMimeType)
+            assertEquals(1024, bounds.outWidth)
+            assertEquals(512, bounds.outHeight)
+
+            val replacement = repository.updatePlayerDetails(playerId, "Photo test", "", input)
+            assertNotEquals(original, replacement)
+            assertEquals(replacement, repository.players().first().single { it.id == playerId }.logoUri)
+            assertFalse(originalFile.exists())
+            assertEquals(replacement, repository.updatePlayerDetails(playerId, "Renamed", "", null))
+            assertEquals("", repository.updatePlayerDetails(playerId, "Renamed", "", ""))
+            assertEquals("", repository.players().first().single { it.id == playerId }.logoUri)
+            assertFalse(File(checkNotNull(Uri.parse(replacement).path)).exists())
+        } finally {
+            id?.let { repository.deletePlayer(it) }
+            source.delete()
+            database.close()
+            context.deleteDatabase(name)
+        }
+    }
+
     private val expectedTeams = mapOf(
         "PRESIDENTIAL LIONS" to setOf("Hrishikesh Damle", "Lav Patidar", "Kaustubh Kotkar", "Naren Thakur", "Sanket T", "Pravin W", "Manish Surve", "CK"),
         "PRESIDENTIAL KINGSMEN" to setOf("Shamkant Patil", "Anand Gudadhe", "Rakesh Patil", "Pritesh Sortee", "Somnath Pansare", "Deepak Chandanshive", "Kaustubh Patil", "Pravin Rathod"),

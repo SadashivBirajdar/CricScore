@@ -458,18 +458,24 @@ class ScoreViewModel(
 
     fun savePlayer(player: PlayerProfile) = savePlayer(player, returnToPlayers = false)
 
-    fun savePlayerFromEditor(player: PlayerProfile) = savePlayer(player, returnToPlayers = true)
+    fun savePlayerFromEditor(player: PlayerProfile, photoChange: String? = player.logoUri) =
+        savePlayer(player, returnToPlayers = true, photoChange = photoChange)
 
-    private fun savePlayer(player: PlayerProfile, returnToPlayers: Boolean) {
+    private fun savePlayer(player: PlayerProfile, returnToPlayers: Boolean, photoChange: String? = null) {
         if (player.name.isBlank()) return message("Enter a player name.")
         save {
             val name = player.name.trim()
             val role = player.role.trim()
+            var savedPhoto: String? = null
             val id = if (returnToPlayers && player.id != 0L) {
-                repository.updatePlayerDetails(player.id, name, role, player.logoUri)
+                savedPhoto = repository.updatePlayerDetails(player.id, name, role, photoChange)
                 player.id
             } else repository.savePlayer(player.copy(name = name, team = if (returnToPlayers) "" else player.team.trim(), role = role))
-            mutableState.first { state -> state.players.any { it.id == id && it.name == name && it.role == role } || state.loadError != null }
+            mutableState.first { state ->
+                state.players.any { it.id == id && it.name == name && it.role == role &&
+                    (if (savedPhoto != null) it.logoUri == savedPhoto else player.logoUri.isBlank() || it.logoUri.isNotBlank()) } ||
+                    state.loadError != null
+            }
             if (state.value.loadError != null) return@save
             mutableState.update {
                 it.copy(screen = if (returnToPlayers && it.screen == Screen.PLAYER_EDITOR &&

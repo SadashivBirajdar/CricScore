@@ -44,9 +44,11 @@ interface ScoreRepository {
         return updated
     }
     suspend fun savePlayer(player: PlayerProfile): Long
-    suspend fun updatePlayerDetails(id: Long, name: String, role: String, logoUri: String? = null) {
+    suspend fun updatePlayerDetails(id: Long, name: String, role: String, logoUri: String? = null): String {
         val player = players().first().firstOrNull { it.id == id } ?: error("Player is no longer available.")
-        savePlayer(player.copy(name = name, role = role, logoUri = logoUri ?: player.logoUri))
+        val photo = logoUri ?: player.logoUri
+        savePlayer(player.copy(name = name, role = role, logoUri = photo))
+        return photo
     }
     suspend fun updatePlayerTeam(id: Long, expectedTeam: String, team: String) {
         val player = players().first().firstOrNull { it.id == id } ?: error("Player is no longer available.")

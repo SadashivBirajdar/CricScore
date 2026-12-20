@@ -16,6 +16,8 @@ import androidx.room.RoomDatabase
 import com.sadashiv.cricscore.domain.*
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -317,12 +319,16 @@ class RoomScoreRepository(private val dao: ScoreDao, private val context: Contex
 
     override suspend fun savePlayer(player: PlayerProfile): Long {
         val existing = player.id.takeIf { it != 0L }?.let { dao.player(it) }
-        val savedId = dao.savePlayer(PlayerEntity(player.id, player.name, player.team, player.role,
-            existing?.logoUri.orEmpty()))
-        if (player.logoUri.isNotBlank() &&
-            player.logoUri != existing?.logoUri?.let { Uri.fromFile(File(it)).toString() }) {
-            savePlayerLogo(savedId, player.logoUri)
+        val previousPath = existing?.logoUri.orEmpty()
+        val newPath = player.logoUri.takeIf { it.isNotBlank() && it != Uri.fromFile(File(previousPath)).toString() }
+            ?.let { copyPlayerLogo(it) }
+        val savedId = try {
+            dao.savePlayer(PlayerEntity(player.id, player.name, player.team, player.role, newPath ?: previousPath))
+        } catch (error: Exception) {
+            newPath?.let { File(it).delete() }
+            throw error
         }
+        if (newPath != null && previousPath.isNotBlank()) File(previousPath).delete()
         return savedId
     }
 
@@ -332,56 +338,39 @@ class RoomScoreRepository(private val dao: ScoreDao, private val context: Contex
         }
     }
 
-    override suspend fun updatePlayerDetails(id: Long, name: String, role: String, logoUri: String?) {
+    override suspend fun updatePlayerDetails(id: Long, name: String, role: String, logoUri: String?): String {
         val current = checkNotNull(dao.player(id)) { "Player is no longer available." }
         val photo = logoUri ?: current.logoUri.takeIf(String::isNotBlank)
             ?.let { Uri.fromFile(File(it)).toString() }.orEmpty()
         if (photo.isNotBlank() && photo != Uri.fromFile(File(current.logoUri)).toString()) {
-            val newPath = copyPlayerLogo(id, photo)
-            check(dao.updatePlayerDetails(id, name, role, newPath) == 1) { "Player is no longer available." }
+            val newPath = copyPlayerLogo(photo)
+            try {
+                check(dao.updatePlayerDetails(id, name, role, newPath) == 1) { "Player is no longer available." }
+            } catch (error: Exception) {
+                File(newPath).delete()
+                throw error
+            }
             File(current.logoUri).takeIf { it.isFile }?.delete()
+            return Uri.fromFile(File(newPath)).toString()
         } else {
             val newPath = if (photo.isBlank()) "" else current.logoUri
             check(dao.updatePlayerDetails(id, name, role, newPath) == 1) { "Player is no longer available." }
             if (photo.isBlank()) File(current.logoUri).takeIf { it.isFile }?.delete()
+            return photo
         }
     }
 
-    private suspend fun savePlayerLogo(id: Long, uri: String) {
-        val current = checkNotNull(dao.player(id)) { "Player is no longer available." }
-        if (uri.isBlank()) return
-        val newPath = copyPlayerLogo(id, uri)
-        check(dao.updatePlayerDetails(id, current.name, current.role, newPath) == 1) {
-            "Player is no longer available."
-        }
-        File(current.logoUri).takeIf { it.isFile }?.delete()
-    }
-
-    private fun copyPlayerLogo(id: Long, uri: String): String {
+    private suspend fun copyPlayerLogo(uri: String): String = withContext(Dispatchers.IO) {
         val appContext = checkNotNull(context) { "Local player photo storage is unavailable." }.applicationContext
         val directory = File(appContext.filesDir, "player-logos")
         check(directory.exists() || directory.mkdirs()) { "Could not create player photo storage." }
         val fileId = UUID.randomUUID().toString()
-        val destination = File(directory, "$id-$fileId.image")
+        val destination = File(directory, "$fileId.jpg")
         val temporary = File(directory, "$fileId.tmp")
         try {
-            val input = appContext.contentResolver.openInputStream(Uri.parse(uri))
-                ?: error("Could not read the selected player photo.")
-            input.use { source ->
-                FileOutputStream(temporary).use { output ->
-                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                    var total = 0L
-                    while (true) {
-                        val count = source.read(buffer)
-                        if (count < 0) break
-                        total += count
-                        check(total <= MAX_TEAM_LOGO_BYTES) { "Player photos must be smaller than 5 MB." }
-                        output.write(buffer, 0, count)
-                    }
-                }
-            }
+            temporary.writeBytes(PlayerPhoto.jpeg(appContext, Uri.parse(uri)))
             check(temporary.renameTo(destination)) { "Could not save the selected player photo." }
-            return destination.absolutePath
+            destination.absolutePath
         } catch (error: Exception) {
             temporary.delete()
             destination.delete()

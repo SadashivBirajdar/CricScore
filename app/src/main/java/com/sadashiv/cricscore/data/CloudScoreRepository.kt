@@ -24,6 +24,8 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.tasks.await
 import java.security.SecureRandom
 import java.util.UUID
@@ -763,19 +765,13 @@ class CloudScoreRepository(
     override suspend fun savePlayer(player: PlayerProfile): Long {
         val id = if (player.id == 0L) newId() else player.id
         val ref = db.collection("players").document(id.toString())
-        var existingPhoto = ""
-        db.runTransaction { tx ->
-            val existing = tx.get(ref)
-            check(if (player.id == 0L) !existing.exists() else existing.exists()) { "Player changed or was removed. Reload and try again." }
-            existingPhoto = existing.getString("photoUrl").orEmpty()
-            tx.set(ref, mapOf(
-                "name" to player.name,
-                "team" to player.team,
-                "role" to player.role,
-                "photoUrl" to existingPhoto
-            ))
-        }.await()
-        if (player.logoUri.isNotBlank() && player.logoUri != existingPhoto) savePlayerPhoto(id, player.logoUri)
+        val existingPhoto = if (player.id == 0L) null else {
+            val snapshot = ref.get(Source.SERVER).await()
+            check(snapshot.exists()) { "Player is no longer available." }
+            snapshot.getString("photoUrl").orEmpty()
+        }
+        writePlayer(id, existingPhoto, player.logoUri.takeIf { it.isNotBlank() && it != existingPhoto },
+            mapOf("name" to player.name, "team" to player.team, "role" to player.role))
         return id
     }
 
@@ -798,74 +794,58 @@ class CloudScoreRepository(
         }.await()
     }
 
-    override suspend fun updatePlayerDetails(id: Long, name: String, role: String, logoUri: String?) {
+    override suspend fun updatePlayerDetails(id: Long, name: String, role: String, logoUri: String?): String {
         val ref = db.collection("players").document(id.toString())
         val existing = ref.get(Source.SERVER).await()
         check(existing.exists()) { "Player is no longer available." }
         val currentPhoto = existing.getString("photoUrl").orEmpty()
-        db.runTransaction { tx ->
-            val current = tx.get(ref)
-            check(current.exists() && current.getString("photoUrl").orEmpty() == currentPhoto) {
-                "Player changed. Review it and try again."
-            }
-            tx.update(ref, mapOf("name" to name, "role" to role))
-        }.await()
-        if (logoUri != null && logoUri != currentPhoto) savePlayerPhoto(id, logoUri)
+        return writePlayer(id, currentPhoto, logoUri?.takeUnless { it == currentPhoto }, mapOf("name" to name, "role" to role))
     }
 
-    private suspend fun savePlayerPhoto(id: Long, uri: String) {
+    private suspend fun writePlayer(id: Long, previousPhoto: String?, photoChange: String?,
+                                    details: Map<String, String>): String {
         val ref = db.collection("players").document(id.toString())
-        val snapshot = ref.get(Source.SERVER).await()
-        check(snapshot.exists()) { "Player is no longer available." }
-        val revisionPhoto = snapshot.getString("photoUrl").orEmpty()
-        if (uri.isBlank()) {
+        val upload = photoChange?.takeIf { it.isNotBlank() }?.let {
+            FirebaseStorage.getInstance().reference.child("player-logos/$id/${UUID.randomUUID()}.jpg")
+        }
+        val bytes = if (upload != null) withContext(Dispatchers.IO) {
+            PlayerPhoto.jpeg(context, Uri.parse(checkNotNull(photoChange)))
+        } else null
+        val savedPhoto = try {
+            val url = if (upload != null && bytes != null) {
+                upload.putBytes(bytes, StorageMetadata.Builder().setContentType("image/jpeg").build()).await()
+                upload.downloadUrl.await().toString()
+            } else photoChange ?: previousPhoto.orEmpty()
             db.runTransaction { tx ->
                 val current = tx.get(ref)
-                check(current.exists() && current.getString("photoUrl").orEmpty() == revisionPhoto) {
+                check(if (previousPhoto == null) !current.exists() else
+                    current.exists() && current.getString("photoUrl").orEmpty() == previousPhoto) {
                     "Player changed. Review it and try again."
                 }
-                tx.update(ref, "photoUrl", "")
+                val fields = details + ("photoUrl" to url)
+                if (previousPhoto == null) tx.set(ref, fields) else tx.update(ref, fields)
             }.await()
-            if (revisionPhoto.isNotBlank()) deleteStoredLogo(revisionPhoto)
-            return
-        }
-
-        val selectedUri = Uri.parse(uri)
-        val contentType = context.contentResolver.getType(selectedUri)?.lowercase(Locale.ROOT)
-        val extension = when (contentType) {
-            "image/jpeg", "image/jpg" -> "jpg"
-            "image/png" -> "png"
-            "image/webp" -> "webp"
-            else -> error("Choose a JPEG, PNG, or WebP player photo.")
-        }
-        val storageRef = FirebaseStorage.getInstance().reference
-            .child("player-logos/$id/${UUID.randomUUID()}.$extension")
-        val metadata = StorageMetadata.Builder().setContentType(contentType).build()
-        storageRef.putFile(selectedUri, metadata).await()
-        val downloadUrl = storageRef.downloadUrl.await().toString()
-        try {
-            db.runTransaction { tx ->
-                val current = tx.get(ref)
-                check(current.exists() && current.getString("photoUrl").orEmpty() == revisionPhoto) {
-                    "Player changed. Review it and try again."
-                }
-                tx.update(ref, "photoUrl", downloadUrl)
-            }.await()
+            url
         } catch (error: Exception) {
-            try {
-                storageRef.delete().await()
-            } catch (cleanupError: Exception) {
-                error.addSuppressed(cleanupError)
+            if (error is CancellationException) throw error
+            if (upload != null) {
+                try {
+                    upload.delete().await()
+                } catch (cleanupError: Exception) {
+                    error.addSuppressed(cleanupError)
+                }
             }
             throw error
         }
-        if (revisionPhoto.isNotBlank()) {
+        if (!previousPhoto.isNullOrBlank() && previousPhoto != savedPhoto) {
             try {
-                deleteStoredLogo(revisionPhoto)
+                deleteStoredLogo(previousPhoto)
             } catch (error: Exception) {
-                throw IllegalStateException("Player photo was saved, but its previous image could not be removed.", error)
+                if (error is CancellationException) throw error
+                android.util.Log.w("CloudScoreRepository", "Could not remove the previous player photo.", error)
             }
         }
+        return savedPhoto
     }
 
     override suspend fun deletePlayer(id: Long) {
