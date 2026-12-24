@@ -2,6 +2,8 @@ package com.sadashiv.cricscore.data
 
 import androidx.room.RoomDatabase
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.sadashiv.cricscore.domain.PlayerProfile
+import java.util.Locale
 
 internal object DefaultPlayers {
     private val teams = linkedMapOf(
@@ -44,6 +46,24 @@ internal object DefaultPlayers {
         "PRESIDENTIAL WARRIOR" to "Sachin",
         "PRESIDENTIAL MAVERICKS" to "Sadashiv"
     )
+
+    val rosters: Map<String, List<String>> = teams.mapValues { (team, names) ->
+        names + listOfNotNull(additionalPlayers[team])
+    }
+
+    fun restoration(players: List<PlayerProfile>): List<PlayerProfile> {
+        val byName = players.groupBy { it.name.trim().lowercase(Locale.ROOT) }
+        return rosters.flatMap { (team, names) ->
+            names.map { name ->
+                val existing = byName[name.lowercase(Locale.ROOT)].orEmpty()
+                check(existing.size <= 1) {
+                    "More than one player is named $name. Resolve the duplicate profiles before resetting default teams."
+                }
+                existing.singleOrNull()?.copy(team = team)
+                    ?: PlayerProfile(name = name, team = team, role = "")
+            }
+        }
+    }
 
     val onCreate = object : RoomDatabase.Callback() {
         override fun onCreate(db: SupportSQLiteDatabase) = seed(db)

@@ -101,7 +101,9 @@ service cloud.firestore {
     }
     match /players/{id} {
       allow read: if true;
-      allow create, update: if scorer() &&
+      allow create, update: if (scorer() ||
+          (admin() && (request.method == 'create' ||
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['team'])))) &&
         id.matches('^[1-9][0-9]{0,17}$') &&
         request.resource.data.keys().hasOnly(['name', 'team', 'role', 'photoUrl']) &&
         request.resource.data.name is string && request.resource.data.name.size() > 0 &&
@@ -114,7 +116,7 @@ service cloud.firestore {
     }
     match /teams/{id} {
       allow read: if true;
-      allow create: if scorer() && id.matches('^[0-9a-f]{64}$') &&
+      allow create: if (scorer() || admin()) && id.matches('^[0-9a-f]{64}$') &&
         request.resource.data.keys().hasOnly(['name', 'revision', 'logoUrl']) &&
         request.resource.data.name is string && request.resource.data.name.size() > 0 &&
         request.resource.data.name.size() <= 200 &&
@@ -122,7 +124,8 @@ service cloud.firestore {
           (request.resource.data.logoUrl is string && request.resource.data.logoUrl.size() <= 2048)) &&
         (!('revision' in request.resource.data) || request.resource.data.revision is int);
       allow delete: if scorer();
-      allow update: if scorer() &&
+      allow update: if (scorer() ||
+          (admin() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['revision']))) &&
         request.resource.data.keys().hasOnly(['name', 'revision', 'logoUrl']) &&
         request.resource.data.name is string && request.resource.data.name.size() > 0 &&
         request.resource.data.name.size() <= 200 && request.resource.data.revision is int &&

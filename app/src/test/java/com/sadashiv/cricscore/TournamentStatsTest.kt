@@ -16,6 +16,31 @@ class TournamentStatsTest {
         return SavedMatch(id, "match", config, first + chase)
     }
 
+    @Test fun careerStatsCombineTournamentsAndTransfersButCanScopeDuplicateNamesByTeam() {
+        val first = completed(1)
+        val transferred = completed(2, "Other", "New team").let {
+            it.copy(config = it.config.copy(stage = MatchStage.SEMI_1))
+        }
+        val live = completed(3).copy(deliveries = emptyList())
+        val career = TournamentStatistics.calculatePlayer(" a1 ", null, listOf(first, transferred, live))
+        assertEquals(2, career.matchesPlayed)
+        assertEquals(16, career.runs)
+        assertEquals(2, career.battingInnings)
+        assertEquals(2, career.bowlingInnings)
+        assertEquals(1, TournamentStatistics.calculatePlayer("A1", "A", listOf(first, transferred)).matchesPlayed)
+        assertEquals(0, TournamentStatistics.calculatePlayer("Unknown", null, listOf(first)).matchesPlayed)
+    }
+
+    @Test fun squadMembersCountAsPlayingWithoutHavingToBatOrBowl() {
+        val stats = TournamentStatistics.calculatePlayer("B3", null, listOf(completed(1)))
+        assertEquals(1, stats.matchesPlayed)
+        assertEquals(0, stats.battingInnings)
+        assertEquals(0, stats.bowlingInnings)
+        assertEquals(0, stats.runs)
+        assertNull(stats.strikeRate)
+        assertNull(stats.economy)
+    }
+
     @Test fun aggregatesCompletedMatchesByTournamentNamePlayerAndTeam() {
         val live = completed(3).let { it.copy(deliveries = it.deliveries.dropLast(1)) }
         val tournaments = TournamentStatistics.calculate(listOf(completed(1), completed(2, "cUp"), live,

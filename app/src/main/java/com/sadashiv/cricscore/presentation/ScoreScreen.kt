@@ -19,6 +19,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -33,6 +34,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sadashiv.cricscore.R
 import com.sadashiv.cricscore.data.PlayerPhoto
@@ -55,6 +58,7 @@ fun ScoreApp(viewModel: ScoreViewModel) {
             Screen.MATCH -> Screen.MATCHES
             Screen.SETUP -> if (ui.playoffSetup == null) Screen.MATCHES else Screen.STANDINGS
             Screen.PLAYER_EDITOR -> Screen.PLAYERS
+            Screen.PLAYER_PROFILE -> ui.profileBack
             Screen.TEAM_DETAIL -> Screen.TEAMS
             Screen.TEAM_CREATE -> Screen.TEAMS
             Screen.TEAM_ADD_PLAYER -> Screen.TEAM_DETAIL
@@ -86,6 +90,7 @@ fun ScoreApp(viewModel: ScoreViewModel) {
                         Screen.SETUP -> "New match"
                         Screen.PLAYERS -> "Players"
                         Screen.PLAYER_EDITOR -> if (ui.editingPlayerId == 0L) "Add player" else "Edit player"
+                        Screen.PLAYER_PROFILE -> "Player profile"
                         Screen.TEAMS -> "Teams"
                         Screen.TEAM_CREATE -> "New team"
                         Screen.TEAM_DETAIL -> ui.selectedTeam
@@ -140,6 +145,7 @@ fun ScoreApp(viewModel: ScoreViewModel) {
                     Screen.MATCH -> Screen.MATCHES
                     Screen.SETUP -> Screen.MATCHES
                     Screen.PLAYER_EDITOR -> Screen.PLAYERS
+                    Screen.PLAYER_PROFILE -> if (ui.profileBack == Screen.MATCH) Screen.MATCHES else Screen.PLAYERS
                     Screen.TEAM_CREATE, Screen.TEAM_DETAIL, Screen.TEAM_ADD_PLAYER -> Screen.TEAMS
                     else -> ui.screen
                 }
@@ -220,8 +226,13 @@ fun ScoreApp(viewModel: ScoreViewModel) {
                 } else Text("Scorer access is required.")
                 Screen.PLAYERS -> PlayerScreen(ui.filteredPlayers, hasPlayers = ui.players.isNotEmpty(),
                     search = ui.playerSearch, onSearch = viewModel::searchPlayers,
+                    onOpen = viewModel::openPlayerProfile,
                     onEdit = viewModel::openPlayerEditor, onDelete = viewModel::deletePlayer,
                     busy = ui.busy || ui.loadError != null, canEdit = canEdit)
+                Screen.PLAYER_PROFILE -> ui.profilePlayer?.let { selected ->
+                    val player = ui.players.firstOrNull { it.id == selected.id } ?: selected
+                    PlayerProfileScreen(player, ui.profileTeamScope, ui.matches.map { it.match })
+                }
                 Screen.TEAMS -> TeamsScreen(ui.teams, ui.players, ui.teamLogos, ui.teamLogoError,
                     viewModel::openTeam, canEdit,
                     busy = ui.busy || ui.loadError != null, onRename = viewModel::renameTeam,
@@ -289,13 +300,16 @@ fun ScoreApp(viewModel: ScoreViewModel) {
                                 if (canEdit && !locked) PlayoffTieBreak(config, ui.busy, viewModel::resolvePlayoffTie)
                             }
                         }
-                        MatchScreen(config, selected.match.deliveries, selected.score, selected.match.pendingSync,
-                            ui.busy || ui.loadError != null, canEdit && !locked, matchTab,
-                            onRecord = viewModel::recordDelivery, onUndo = viewModel::undo,
-                            onTournament = viewModel::assignTournament, onEdit = viewModel::editLastDelivery,
-                            tournamentChoices = if (ui.cloudEnabled) listOf("Unassigned") +
-                                ui.managedTournaments.filter { !it.deleting && it.seeds.isEmpty() }.map { it.name }
-                                else null)
+                        key(selected.match.id) {
+                            MatchScreen(config, selected.match.deliveries, selected.score, selected.match.pendingSync,
+                                ui.busy || ui.loadError != null, canEdit && !locked, matchTab,
+                                onRecord = viewModel::recordDelivery, onUndo = viewModel::undo,
+                                onPlayer = viewModel::openScorecardPlayer,
+                                onTournament = viewModel::assignTournament, onEdit = viewModel::editLastDelivery,
+                                tournamentChoices = if (ui.cloudEnabled) listOf("Unassigned") +
+                                    ui.managedTournaments.filter { !it.deleting && it.seeds.isEmpty() }.map { it.name }
+                                    else null)
+                        }
                     }
                 }
             }
@@ -325,6 +339,7 @@ private fun ToolbarTitle(title: String) {
 private fun AccountSection(ui: ScoreUiState, viewModel: ScoreViewModel) {
     var email by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var confirmReset by rememberSaveable { mutableStateOf(false) }
     if (ui.demoEnabled) Text("Local debug demo only. This login does not grant Firebase access or approve other scorers.",
         color = MaterialTheme.colorScheme.primary)
     if (ui.email == null) {
@@ -341,6 +356,9 @@ private fun AccountSection(ui: ScoreUiState, viewModel: ScoreViewModel) {
     } else {
         Text("${ui.email} · ${if (ui.admin) "Admin" else if (ui.approved) "Approved scorer" else "Viewer"}")
         OutlinedButton(onClick = viewModel::signOut) { Text("Sign out") }
+        if (ui.admin) {
+            OutlinedButton(enabled = !ui.busy, onClick = { confirmReset = true }) { Text("Reset default teams") }
+        }
         if (ui.admin && !ui.demoEnabled) OutlinedButton(onClick = { viewModel.navigate(Screen.ADMIN) }) { Text("Manage scorers") }
         if (!ui.approved) {
             Text(if (ui.requestPending) "Scorer request pending admin approval." else "View only. Verify your email to request scorer access.")
@@ -356,6 +374,18 @@ private fun AccountSection(ui: ScoreUiState, viewModel: ScoreViewModel) {
         }
     }
     ui.accessMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    if (confirmReset && ui.admin) {
+        AlertDialog(onDismissRequest = { confirmReset = false },
+            title = { Text("Reset default teams?") },
+            text = { Text("Move all 56 default players back to their original teams, overriding manual assignments. Missing default teams and players will be recreated. Photos, roles, custom players, and match history will stay unchanged.") },
+            confirmButton = {
+                TextButton(enabled = !ui.busy, onClick = {
+                    confirmReset = false
+                    viewModel.restoreDefaultTeams()
+                }) { Text("Reset teams") }
+            },
+            dismissButton = { TextButton(onClick = { confirmReset = false }) { Text("Cancel") } })
+    }
 }
 
 @Composable
@@ -813,7 +843,7 @@ private fun TeamPlayerPicker(team: String, players: List<PlayerProfile>, busy: B
 
 @Composable
 private fun PlayerScreen(players: List<PlayerProfile>, hasPlayers: Boolean, search: String, onSearch: (String) -> Unit,
-                         onEdit: (Long) -> Unit,
+                         onEdit: (Long) -> Unit, onOpen: (Long) -> Unit,
                          onDelete: (Long) -> Unit, busy: Boolean, canEdit: Boolean) {
     var pendingDelete by remember { mutableStateOf<PlayerProfile?>(null) }
     PlayerSearchField(search, onSearch)
@@ -822,11 +852,14 @@ private fun PlayerScreen(players: List<PlayerProfile>, hasPlayers: Boolean, sear
     players.forEach { player ->
         HorizontalDivider()
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            PlayerAvatar(player.name, player.logoUri, Modifier.size(52.dp))
-            Column(Modifier.weight(1f)) {
-                Text(player.name, fontWeight = FontWeight.Bold)
-                val detail = listOf(player.team, player.role).filter { it.isNotBlank() }.joinToString(" · ")
-                if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.bodySmall)
+            Row(Modifier.weight(1f).clickable { onOpen(player.id) }, verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                PlayerAvatar(player.name, player.logoUri, Modifier.size(52.dp))
+                Column {
+                    Text(player.name, fontWeight = FontWeight.Bold)
+                    val detail = listOf(player.team, player.role).filter { it.isNotBlank() }.joinToString(" · ")
+                    if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.bodySmall)
+                }
             }
             if (canEdit) {
                 IconButton(enabled = !busy, onClick = { onEdit(player.id) }) {
@@ -927,7 +960,7 @@ private fun PlayerEditor(player: PlayerProfile?, onBack: () -> Unit, onSave: (Pl
 }
 
 @Composable
-private fun PlayerAvatar(name: String, uri: String, modifier: Modifier = Modifier) {
+internal fun PlayerAvatar(name: String, uri: String, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val bitmap by produceState<android.graphics.Bitmap?>(initialValue = null, uri) {
         value = if (uri.isBlank()) null else withContext(Dispatchers.IO) {
@@ -963,6 +996,7 @@ private fun MatchScreen(config: MatchConfig, balls: List<Delivery>, state: Match
                         busy: Boolean, canEdit: Boolean, tab: Int,
                         onRecord: (Delivery) -> Unit, onUndo: () -> Unit, onTournament: (String) -> Unit,
                         onEdit: (Delivery, Int, Extra, Dismissal, String) -> Unit,
+                        onPlayer: (String, String) -> Unit,
                         tournamentChoices: List<String>?) {
     val timeline = remember(config, balls) { MatchTimeline.build(config, balls) }
     if (pendingSync) {
@@ -971,7 +1005,7 @@ private fun MatchScreen(config: MatchConfig, balls: List<Delivery>, state: Match
             style = MaterialTheme.typography.bodyMedium)
     }
     when (tab) {
-        1 -> { FullScorecard(state); return }
+        1 -> { FullScorecard(config, state, onPlayer); return }
         2 -> { MatchSquads(config); return }
         3 -> { MatchOvers(state, timeline); return }
     }
@@ -1022,7 +1056,7 @@ private fun MatchScreen(config: MatchConfig, balls: List<Delivery>, state: Match
             style = MaterialTheme.typography.titleLarge)
         if (i == 1) Text("Target: ${state.innings[0].runs + 1}")
     }
-    LiveScorecard(innings)
+    LiveScorecard(innings, if (index == 0) config.team2 else config.team1, onPlayer)
     val lastBall = balls.lastOrNull()
     if (lastBall != null) {
         val before = remember(config, balls) { Cricket.calculate(config, balls.dropLast(1)) }
@@ -1165,7 +1199,7 @@ private fun MatchScreen(config: MatchConfig, balls: List<Delivery>, state: Match
 }
 
 @Composable
-private fun LiveScorecard(innings: InningsState) {
+private fun LiveScorecard(innings: InningsState, bowlingTeam: String, onPlayer: (String, String) -> Unit) {
     val batters = innings.batting.filter { it.name == innings.striker || it.name == innings.nonStriker }
     val bowlerName = innings.currentBowler.ifEmpty { innings.previousBowler }
     val bowler = innings.bowling.firstOrNull { it.name == bowlerName }
@@ -1174,11 +1208,14 @@ private fun LiveScorecard(innings: InningsState) {
             Text("At the crease", style = MaterialTheme.typography.titleMedium)
             BattingHeader()
             if (batters.isEmpty()) Text("Batters not selected yet.", style = MaterialTheme.typography.bodySmall)
-            batters.forEach { BattingRow(it, it.name == innings.striker) }
+            batters.forEachIndexed { index, batter ->
+                if (index > 0) HorizontalDivider()
+                BattingRow(batter, batter.name == innings.striker) { onPlayer(batter.name, innings.team) }
+            }
             HorizontalDivider()
             BowlingHeader()
             if (bowler == null) Text("Bowler not selected yet.", style = MaterialTheme.typography.bodySmall)
-            else BowlingRow(bowler)
+            else BowlingRow(bowler) { onPlayer(bowler.name, bowlingTeam) }
         }
     }
 }
@@ -1194,9 +1231,10 @@ private fun BattingHeader() {
 }
 
 @Composable
-private fun BattingRow(batter: Batting, striker: Boolean) {
+private fun BattingRow(batter: Batting, striker: Boolean, onPlayer: () -> Unit) {
     Row(Modifier.fillMaxWidth()) {
-        Text(batter.name + if (striker) " *" else "", modifier = Modifier.weight(3f))
+        Text(batter.name + if (striker) " *" else "", modifier = Modifier.weight(3f).clickable(onClick = onPlayer),
+            color = MaterialTheme.colorScheme.primary)
         val strikeRate = if (batter.balls == 0) "-" else String.format(java.util.Locale.getDefault(), "%.1f", batter.runs * 100.0 / batter.balls)
         listOf("${batter.runs}", "${batter.balls}", "${batter.fours}", "${batter.sixes}", strikeRate).forEach {
             Text(it, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
@@ -1215,9 +1253,10 @@ private fun BowlingHeader() {
 }
 
 @Composable
-private fun BowlingRow(bowler: Bowling) {
+private fun BowlingRow(bowler: Bowling, onPlayer: () -> Unit) {
     Row(Modifier.fillMaxWidth()) {
-        Text(bowler.name, modifier = Modifier.weight(3f))
+        Text(bowler.name, modifier = Modifier.weight(3f).clickable(onClick = onPlayer),
+            color = MaterialTheme.colorScheme.primary)
         val economy = if (bowler.balls == 0) "-" else String.format(java.util.Locale.getDefault(), "%.1f", bowler.runs * 6.0 / bowler.balls)
         listOf(Cricket.overs(bowler.balls), "${bowler.runs}", "${bowler.wickets}", economy).forEach {
             Text(it, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
@@ -1226,22 +1265,117 @@ private fun BowlingRow(bowler: Bowling) {
 }
 
 @Composable
-private fun FullScorecard(state: MatchState) {
-    state.innings.forEach { score ->
-        Text("${score.team} · ${score.runs}/${score.wickets} (${Cricket.overs(score.legalBalls)})",
-            style = MaterialTheme.typography.titleMedium)
-        BattingHeader()
-        score.batting.filter { it.appeared || it.dismissal.isNotEmpty() }.forEach {
-            BattingRow(it, it.name == score.striker && !score.complete)
-            Text(it.dismissal.ifEmpty { "not out" }, style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+private fun FullScorecard(config: MatchConfig, state: MatchState, onPlayer: (String, String) -> Unit) {
+    state.innings.forEachIndexed { index, score ->
+        var expanded by rememberSaveable(index, score.team) { mutableStateOf(true) }
+        OutlinedCard(Modifier.fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth()
+                .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }
+                .clickable(onClickLabel = if (expanded) "Collapse innings" else "Expand innings") {
+                    expanded = !expanded
+                }.padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("${score.team} · ${score.runs}/${score.wickets} (${Cricket.overs(score.legalBalls)})",
+                        style = MaterialTheme.typography.titleMedium)
+                    val rr = score.runRate?.let { String.format(java.util.Locale.ROOT, "%.2f", it) } ?: "-"
+                    Text("Innings ${index + 1} · RR $rr", style = MaterialTheme.typography.bodySmall)
+                }
+                Icon(painterResource(R.drawable.ic_expand_more), contentDescription = null,
+                    modifier = Modifier.rotate(if (expanded) 180f else 0f),
+                    tint = MaterialTheme.colorScheme.primary)
+            }
+            if (expanded) {
+                HorizontalDivider()
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    BattingHeader()
+                    score.batting.filter { it.appeared || it.dismissal.isNotEmpty() }.forEach { batter ->
+                        HorizontalDivider()
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            BattingRow(batter, batter.name == score.striker && !score.complete) {
+                                onPlayer(batter.name, score.team)
+                            }
+                            Text(batter.dismissal.ifEmpty { "not out" }, style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    HorizontalDivider()
+                    Text("Extras ${score.extras}")
+                    val yetToBat = score.batting.filterNot { it.appeared || it.dismissal.isNotEmpty() }
+                    if (yetToBat.isNotEmpty()) {
+                        Text("Yet to bat", style = MaterialTheme.typography.labelMedium)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            yetToBat.forEach { batter ->
+                                Text(batter.name, Modifier.clickable { onPlayer(batter.name, score.team) },
+                                    color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                    }
+                    HorizontalDivider()
+                    BowlingHeader()
+                    score.bowling.filter { it.balls > 0 || it.runs > 0 || it.wickets > 0 }.forEach { bowler ->
+                        HorizontalDivider()
+                        BowlingRow(bowler) {
+                            onPlayer(bowler.name, if (index == 0) config.team2 else config.team1)
+                        }
+                    }
+                    HorizontalDivider()
+                    if (score.powerOvers.isNotEmpty()) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        ) {
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Power overs", style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold)
+                                score.powerOvers.forEach { power ->
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.2f))
+                                    Text("Over ${power.over}", style = MaterialTheme.typography.labelLarge)
+                                    Text("Bowler: ${power.bowler}",
+                                        modifier = Modifier.clickable {
+                                            onPlayer(power.bowler, if (index == 0) config.team2 else config.team1)
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline)
+                                    Text("Runs including extras: ${power.runs / 2} × 2 = ${power.runs}",
+                                        style = MaterialTheme.typography.bodySmall)
+                                    if (power.wickets > 0) {
+                                        Text("Wicket deductions: ${power.wickets} × 5 = −${power.deductions}",
+                                            style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    Text("Total added to score: ${power.netRuns}",
+                                        style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                        HorizontalDivider()
+                    }
+                    Text("Fall of wickets", style = MaterialTheme.typography.titleSmall)
+                    if (score.fallOfWickets.isEmpty()) {
+                        Text("No wickets fallen.", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        Row(Modifier.fillMaxWidth()) {
+                            Text("Score", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+                            Text("Batter", Modifier.weight(3f), style = MaterialTheme.typography.labelMedium)
+                            Text("Overs", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+                        }
+                        score.fallOfWickets.forEach { wicket ->
+                            HorizontalDivider()
+                            Row(Modifier.fillMaxWidth()) {
+                                Text("${wicket.runs}/${wicket.wicket}", Modifier.weight(1f),
+                                    style = MaterialTheme.typography.bodySmall)
+                                Text(wicket.batter, Modifier.weight(3f).clickable { onPlayer(wicket.batter, score.team) },
+                                    color = MaterialTheme.colorScheme.primary)
+                                Text(Cricket.overs(wicket.legalBalls), Modifier.weight(1f),
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+            }
         }
-        Text("Extras ${score.extras} · Power wicket deductions −${score.penalties}")
-        val yetToBat = score.batting.filterNot { it.appeared || it.dismissal.isNotEmpty() }
-        if (yetToBat.isNotEmpty()) Text("Yet to bat: ${yetToBat.joinToString { it.name }}")
-        BowlingHeader()
-        score.bowling.filter { it.balls > 0 || it.runs > 0 || it.wickets > 0 }.forEach { BowlingRow(it) }
-        HorizontalDivider()
     }
 }
 

@@ -419,6 +419,54 @@ class CloudScoreRepository(
         }.await()
     }
 
+    override suspend fun restoreDefaultTeams() {
+        val uid = checkNotNull(auth.currentUser?.uid) { "Sign in as an admin to reset default teams." }
+        check(db.collection("admins").document(uid).get(Source.SERVER).await().exists()) {
+            "Admin access is required."
+        }
+        val players = db.collection("players").get(Source.SERVER).await().documents.map { doc ->
+            PlayerProfile(doc.id.toLong(), requireNotNull(doc.getString("name")),
+                requireNotNull(doc.getString("team")), requireNotNull(doc.getString("role")),
+                doc.getString("photoUrl").orEmpty())
+        }
+        val restored = DefaultPlayers.restoration(players)
+        DefaultPlayers.rosters.keys.forEach { createTeam(it) }
+        val previous = players.associateBy { it.id }
+        restored.forEach { player ->
+            if (player.id == 0L) {
+                // Recheck names in a transaction to keep concurrent resets from creating duplicates.
+                val id = defaultPlayerId(player.name)
+                val ref = db.collection("players").document(id.toString())
+                db.runTransaction { tx ->
+                    val current = tx.get(ref)
+                    check(!current.exists() ||
+                        current.getString("name")?.trim()?.equals(player.name, true) == true) {
+                        "A player ID conflict occurred. Review the player list before retrying."
+                    }
+                    check(!current.exists() || current.getString("team") == player.team) {
+                        "A default player's team changed during the reset. Retry to finish."
+                    }
+                    val targetRef = teamRef(player.team)
+                    val target = tx.get(targetRef)
+                    check(target.exists()) { "A default team was removed. Retry the reset." }
+                    if (!current.exists()) {
+                        tx.set(ref, mapOf("name" to player.name, "team" to player.team, "role" to ""))
+                        tx.update(targetRef, "revision", (target.getLong("revision") ?: 0L) + 1L)
+                    }
+                }.await()
+            } else {
+                val oldTeam = previous.getValue(player.id).team
+                if (oldTeam != player.team) updatePlayerTeam(player.id, oldTeam, player.team)
+            }
+        }
+    }
+
+    private fun defaultPlayerId(name: String): Long {
+        val bytes = MessageDigest.getInstance("SHA-256")
+            .digest(("default-player:" + name.lowercase(Locale.ROOT)).toByteArray(Charsets.UTF_8))
+        return java.nio.ByteBuffer.wrap(bytes).long.ushr(1) % 999_999_999_999_999_999L + 1L
+    }
+
     private fun teamRef(name: String): DocumentReference {
         val normalized = name.trim().lowercase(Locale.ROOT)
         val digest = MessageDigest.getInstance("SHA-256").digest(normalized.toByteArray(Charsets.UTF_8))

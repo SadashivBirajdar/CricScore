@@ -164,9 +164,15 @@ The bottom navigation provides **Home**, **Matches**, and **Teams**. Home contai
 
 Profile edits do not rewrite past match identities or squads. Renaming a team updates current player assignments, but historical matches, statistics, and standings retain the original name.
 
+Tap a player in **Players**, or a batter/bowler name in the live or full scorecard, to open their profile. The profile shows their photo first with their name beside it, with **Batting** and **Bowling** statistics automatically covering all tournaments, without team details or a tournament selector. Matches count completed league/playoff appearances in the playing squad, including players who did not bat or bowl. Batting includes runs, highest score, average, strike rate, scoring rate, boundaries and milestones; bowling includes overs, wickets, best figures, average, economy and strike rate.
+
+Historical rosters store names rather than player IDs. Career profiles combine the same name across teams and tournaments; if registered players share a name, statistics are restricted to the selected team. Deleted players can still be opened from historical scorecards without a registered photo. Renaming a player does not link their previous name automatically.
+
 Online team renames support up to **450 assigned players**. Do not import data or modify the team through an older app version while renaming it.
 
 Deleting a team retains player profiles and historical match rosters while clearing current assignments. In Firestore, assignments are cleared in separate transactions. If deletion is interrupted, review the team and retry. Avoid imports or edits through an older app version during deletion.
+
+Admins can open **Login as scorer or admin → Reset default teams** and confirm to move the 56 bundled players back to their original seven teams, overriding manual team assignments. Missing default teams and players are recreated. Existing photos, roles, custom players, teams, and historical matches are preserved. Players are matched by name, ignoring case and surrounding spaces; a renamed default player is treated as a custom player, and duplicate default names must be resolved first. Online resets require a connection and the updated Firestore rules. Avoid concurrent player/team edits during the reset; if interrupted, retry to finish.
 
 ### Set up and score a match
 
@@ -182,12 +188,18 @@ Batting order is chosen during play, not determined by roster order.
 | Match tab | What it shows |
 |---|---|
 | Live | Current match information, delivery commentary, and completed-over summaries |
-| Scorecard | Batting and bowling figures |
+| Scorecard | Independently expandable innings with batting/bowling row dividers and run rate (RR) |
 | Squads | The match's selected players |
 | Overs | Completed overs and the current in-progress over |
 | Video | Shared YouTube Live player and a link to watch on YouTube (Firebase only) |
 
 Over summaries include wides, no-balls, and any power-over deductions. Delivery badges highlight boundaries, extras, and wickets using the actual team-score change: a four in a power over appears as **8**. Wickets take color precedence, while badges still show extras.
+
+Each innings scorecard starts expanded. Tap its heading to collapse or expand the player details; the total, overs, and RR remain visible. RR uses total innings runs (including extras and power-over adjustments) multiplied by six, divided by legal balls bowled, and shows `-` before the first legal ball.
+
+The **Fall of wickets** section in each innings lists the score, dismissed batter, and overs at each wicket, in order. Wickets on wides or no-balls do not advance the legal-ball count. Scores include runs and any power-over deductions on the dismissal delivery and recalculate after edits or undo.
+
+An innings shows a separate **Power overs** section only after a power-over delivery is recorded, showing the over number, runs including extras before and after doubling, deductions of five runs per wicket (only when wickets fall), and the final total added to the score. It updates during the over and after corrections or undo, and disappears if all power-over deliveries are removed.
 
 ### Broadcast live video
 

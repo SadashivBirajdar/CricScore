@@ -12,6 +12,39 @@ class CricketTest {
                      dismissed: String = "", bowler: String = "B1", innings: Int = 0) =
         Delivery(innings, runs, extra, dismissal, dismissed, bowler)
 
+    @Test fun runRateUsesLegalBallsInsteadOfDecimalOversAndIncludesExtras() {
+        val normal = config.copy(powerOvers = emptySet())
+        val balls = listOf(ball(4), ball(2, Extra.WIDE), ball(1, Extra.NO_BALL)) + List(6) { ball() }
+        val score = Cricket.calculate(normal, balls).current
+        assertEquals(7, score.legalBalls)
+        assertEquals(9, score.runs)
+        assertEquals(54.0 / 7, score.runRate!!, 0.000001)
+        assertNull(Cricket.calculate(normal, emptyList()).current.runRate)
+        assertNull(Cricket.calculate(normal, listOf(ball(extra = Extra.WIDE))).current.runRate)
+        assertEquals(0.0, Cricket.calculate(normal, listOf(ball())).current.runRate!!, 0.0)
+    }
+
+    @Test fun fallOfWicketsTracksNonStrikerExtrasAndPowerDeductions() {
+        val deliveries = listOf(ball(4),
+            ball(extra = Extra.WIDE, dismissal = Dismissal.RUN_OUT, dismissed = "A2"),
+            ball(1, Extra.NO_BALL, Dismissal.RUN_OUT, "A1"))
+        val wickets = Cricket.calculate(config, deliveries).innings.first().fallOfWickets
+        assertEquals(listOf(FallOfWicket(1, 5, "A2", 1), FallOfWicket(2, 4, "A1", 1)), wickets)
+        assertEquals(wickets.take(1), Cricket.calculate(config, deliveries.dropLast(1)).current.fallOfWickets)
+        val edited = deliveries.dropLast(1) + ball(1, Extra.NO_BALL)
+        assertEquals(wickets.take(1), Cricket.calculate(config, edited).current.fallOfWickets)
+    }
+
+    @Test fun fallOfWicketsIsSeparateForEachInningsAndUsesCompletedOvers() {
+        val normal = config.copy(overs = 1, powerOvers = emptySet())
+        val first = List(5) { ball() } + ball(dismissal = Dismissal.BOWLED, dismissed = "A1")
+        val second = listOf(ball(dismissal = Dismissal.BOWLED, dismissed = "B1", bowler = "A1", innings = 1))
+        val score = Cricket.calculate(normal, first + second)
+        assertEquals(listOf(FallOfWicket(1, 0, "A1", 6)), score.innings[0].fallOfWickets)
+        assertEquals(listOf(FallOfWicket(1, 0, "B1", 1)), score.innings[1].fallOfWickets)
+        assertTrue(Cricket.calculate(normal, emptyList()).current.fallOfWickets.isEmpty())
+    }
+
     @Test fun powerOverDoublesAllRunsAndDeductsFivePerWicket() {
         val balls = listOf(ball(4), ball(2, Extra.WIDE), ball(1, Extra.NO_BALL),
             ball(2, Extra.BYE), ball(dismissal = Dismissal.RUN_OUT, dismissed = "A2"))
@@ -23,6 +56,21 @@ class CricketTest {
         assertEquals(5, state.penalties)
         assertEquals(10, state.batting.first { it.name == "A1" }.runs)
         assertEquals(18, state.bowling.first { it.name == "B1" }.runs)
+        assertEquals(34.0, state.runRate!!, 0.0)
+        assertEquals(listOf(PowerOverDetails(1, runs = 22, extras = 12, wickets = 1,
+            deductions = 5, legalBalls = 3, bowler = "B1")), state.powerOvers)
+        assertEquals(17, state.powerOvers.single().netRuns)
+    }
+
+    @Test fun powerOverDetailsAreSeparatePerInningsAndRecalculateAfterUndo() {
+        val short = config.copy(overs = 1)
+        val first = List(6) { ball() }
+        val second = listOf(ball(1, innings = 1, bowler = "A1"))
+        val state = Cricket.calculate(short, first + second)
+        assertEquals(listOf(PowerOverDetails(1, legalBalls = 6, bowler = "B1")), state.innings[0].powerOvers)
+        assertEquals(listOf(PowerOverDetails(1, runs = 2, legalBalls = 1, bowler = "A1")), state.innings[1].powerOvers)
+        assertTrue(Cricket.calculate(short, first).innings[1].powerOvers.isEmpty())
+        assertTrue(Cricket.calculate(config.copy(powerOvers = emptySet()), listOf(ball())).current.powerOvers.isEmpty())
     }
 
     @Test fun strikeChangesOnRunsAndAtOverEnd() {

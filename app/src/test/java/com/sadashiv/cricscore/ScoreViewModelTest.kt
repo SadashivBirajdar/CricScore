@@ -266,6 +266,66 @@ class ScoreViewModelTest {
         assertEquals(listOf("B1", "B2"), repo.matchData.value.single().config.players2)
     }
 
+    @Test fun resettingDefaultsRequiresAdminWithoutRequiringScorerApproval() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val repo = FakeOnlineRepository()
+        val vm = ScoreViewModel(repo)
+        advanceUntilIdle()
+        vm.restoreDefaultTeams()
+        assertEquals("Admin access is required.", vm.events.first())
+        repo.accessData.value = CloudAccess("scorer@example.com", approved = true)
+        advanceUntilIdle()
+        vm.restoreDefaultTeams()
+        assertEquals("Admin access is required.", vm.events.first())
+        assertTrue(repo.actions.isEmpty())
+
+        repo.accessData.value = CloudAccess("admin@example.com", admin = true)
+        advanceUntilIdle()
+        vm.restoreDefaultTeams()
+        advanceUntilIdle()
+        assertEquals(listOf("restore-defaults"), repo.actions)
+        assertEquals("Default teams restored. The 56 default players are back on their original teams.", vm.events.first())
+        assertFalse(vm.state.value.busy)
+    }
+
+    @Test fun playerProfileOpensFromListAndHistoricalScorecardWithoutEditingAccess() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val repo = FakeRepository()
+        val player = PlayerProfile(7, "Alice", "New team", "", "photo")
+        repo.playerData.value = listOf(player)
+        val vm = ScoreViewModel(repo)
+        advanceUntilIdle()
+        vm.navigate(Screen.PLAYERS)
+        vm.openPlayerProfile(7)
+        assertEquals(Screen.PLAYER_PROFILE, vm.state.value.screen)
+        assertEquals(player, vm.state.value.profilePlayer)
+        assertEquals(Screen.PLAYERS, vm.state.value.profileBack)
+        assertNull(vm.state.value.profileTeamScope)
+
+        vm.navigate(Screen.MATCH)
+        vm.openScorecardPlayer(" Alice ", "Old team")
+        assertEquals(player, vm.state.value.profilePlayer)
+        assertEquals(Screen.MATCH, vm.state.value.profileBack)
+        vm.navigate(Screen.MATCH)
+        vm.openScorecardPlayer("Deleted player", "Old team")
+        assertEquals("Deleted player", vm.state.value.profilePlayer?.name)
+        assertEquals(0L, vm.state.value.profilePlayer?.id)
+        assertEquals("Old team", vm.state.value.profileTeamScope)
+    }
+
+    @Test fun duplicatePlayerNamesUseTheScorecardsTeam() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val repo = FakeRepository()
+        val first = PlayerProfile(1, "Alice", "A", "")
+        val second = PlayerProfile(2, "Alice", "B", "")
+        repo.playerData.value = listOf(first, second)
+        val vm = ScoreViewModel(repo)
+        advanceUntilIdle()
+        vm.openScorecardPlayer("Alice", "B")
+        assertEquals(second, vm.state.value.profilePlayer)
+        assertEquals("B", vm.state.value.profileTeamScope)
+    }
+
     @Test fun tournamentManagementRequiresAdminButNotScorerApproval() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val repo = FakeOnlineRepository()
@@ -788,6 +848,7 @@ class ScoreViewModelTest {
         override suspend fun rejectScorer(uid: String) { actions.add("reject:$uid") }
         override suspend fun revokeScorer(uid: String) { actions.add("revoke:$uid") }
         override suspend fun importLocal(local: ScoreRepository) = 0
+        override suspend fun restoreDefaultTeams() { actions.add("restore-defaults") }
         override suspend fun saveMatch(match: SavedMatch): Long {
             check(serverMatch == null)
             serverMatch = match.copy(id = 1, revision = 1)

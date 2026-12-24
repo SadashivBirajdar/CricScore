@@ -26,6 +26,7 @@ data class PlayerProfile(
 )
 
 interface ScoreRepository {
+    suspend fun restoreDefaultTeams() { error("Resetting default teams is not supported.") }
     fun matches(): Flow<List<SavedMatch>>
     fun players(): Flow<List<PlayerProfile>>
     fun teams(): Flow<List<String>>

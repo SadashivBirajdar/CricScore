@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.coroutineScope
 
-enum class Screen { HOME, MATCHES, STATS, RANKING, STANDINGS, SETUP, PLAYERS, PLAYER_EDITOR, TEAMS, TEAM_CREATE, TEAM_DETAIL, TEAM_ADD_PLAYER, MATCH, ACCOUNT, ADMIN }
+enum class Screen { HOME, MATCHES, STATS, RANKING, STANDINGS, SETUP, PLAYERS, PLAYER_PROFILE, PLAYER_EDITOR, TEAMS, TEAM_CREATE, TEAM_DETAIL, TEAM_ADD_PLAYER, MATCH, ACCOUNT, ADMIN }
 
 data class MatchPresentation(val match: SavedMatch, val score: MatchState)
 
@@ -39,6 +39,9 @@ data class ScoreUiState(
     val selectedTournament: String? = null,
     val busy: Boolean = false,
     val editingPlayerId: Long = 0,
+    val profilePlayer: PlayerProfile? = null,
+    val profileTeamScope: String? = null,
+    val profileBack: Screen = Screen.PLAYERS,
     val selectedTeam: String = "",
     val loading: Boolean = true,
     val loadError: String? = null,
@@ -213,6 +216,14 @@ class ScoreViewModel(
     fun rejectScorer(uid: String) = adminAction { it.rejectScorer(uid) }
     fun revokeScorer(uid: String) = adminAction { it.revokeScorer(uid) }
 
+    fun restoreDefaultTeams() {
+        if (!state.value.admin) return message("Admin access is required.")
+        save(requireScorer = false) {
+            repository.restoreDefaultTeams()
+            message("Default teams restored. The 56 default players are back on their original teams.")
+        }
+    }
+
     private fun adminAction(action: suspend (OnlineScoreRepository) -> Unit) {
         val online = cloud ?: return
         if (!state.value.admin) return message("Admin access is required.")
@@ -249,6 +260,25 @@ class ScoreViewModel(
 
     fun openPlayerEditor(id: Long = 0) {
         mutableState.update { it.copy(editingPlayerId = id, screen = Screen.PLAYER_EDITOR) }
+    }
+
+    fun openPlayerProfile(id: Long) {
+        val player = state.value.players.firstOrNull { it.id == id } ?: return message("Player is no longer available.")
+        showPlayerProfile(player, player.team)
+    }
+
+    fun openScorecardPlayer(name: String, team: String) {
+        val candidates = state.value.players.filter { it.name.trim().equals(name.trim(), true) }
+        val player = candidates.singleOrNull { it.team.trim().equals(team.trim(), true) }
+            ?: candidates.singleOrNull() ?: PlayerProfile(name = name, team = team, role = "")
+        showPlayerProfile(player, team)
+    }
+
+    private fun showPlayerProfile(player: PlayerProfile, historicalTeam: String) {
+        val snapshot = state.value
+        val ambiguous = snapshot.players.count { it.name.trim().equals(player.name.trim(), true) } > 1
+        mutableState.update { it.copy(screen = Screen.PLAYER_PROFILE, profilePlayer = player,
+            profileTeamScope = historicalTeam.takeIf { ambiguous || player.id == 0L }, profileBack = snapshot.screen) }
     }
 
     fun openTeam(team: String) {

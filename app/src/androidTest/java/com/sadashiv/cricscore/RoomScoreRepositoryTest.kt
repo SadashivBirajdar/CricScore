@@ -72,6 +72,44 @@ class RoomScoreRepositoryTest {
         "PRESIDENTIAL WARRIOR" to setOf("Mahipal Danej", "Rohit Sharma", "Ashish Patil", "Amey Adannavar", "Mahesh awari", "Sangram Barge", "Amar", "Sachin")
     )
 
+    @Test fun resettingDefaultsRestoresAssignmentsAndMissingDataWithoutChangingHistory() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "score-reset-${UUID.randomUUID()}.db"
+        val database = ScoreDatabase.build(context, name)
+        try {
+            val repo = RoomScoreRepository(database.scores())
+            val initial = repo.players().first()
+            val moved = initial.first { it.name == "Sadashiv" }
+            assertTrue(repo.createTeam("Custom team"))
+            repo.updatePlayerTeam(moved.id, moved.team, "Custom team")
+            repo.updatePlayerDetails(moved.id, moved.name, "Captain", null)
+            val custom = repo.savePlayer(PlayerProfile(name = "Custom player", team = "Custom team", role = "Bowler"))
+            repo.deletePlayer(initial.first { it.name == "CK" }.id)
+            repo.deleteTeam("PRESIDENTIAL LIONS")
+            val match = com.sadashiv.cricscore.domain.SavedMatch(title = "Historical match",
+                config = com.sadashiv.cricscore.domain.MatchConfig("Custom team", "Other",
+                    listOf("A", "B"), listOf("C", "D"), 1, emptySet()))
+            repo.saveMatch(match)
+            val history = repo.matches().first()
+
+            repo.restoreDefaultTeams()
+            val restored = repo.players().first()
+            assertEquals(57, restored.size)
+            assertEquals(expectedTeams, restored.filterNot { it.id == custom }.groupBy { it.team }
+                .mapValues { (_, players) -> players.map { it.name }.toSet() })
+            assertEquals("Captain", restored.single { it.id == moved.id }.role)
+            assertEquals("Custom team", restored.single { it.id == custom }.team)
+            assertEquals(expectedTeams.keys + "Custom team", repo.teams().first().toSet())
+            assertEquals(history, repo.matches().first())
+
+            repo.restoreDefaultTeams()
+            assertEquals(restored, repo.players().first())
+        } finally {
+            database.close()
+            context.deleteDatabase(name)
+        }
+    }
+
     @Test fun defaultsAreCreatedOnceAndEditsAndDeletionsPersist() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val name = "score-test-${UUID.randomUUID()}.db"

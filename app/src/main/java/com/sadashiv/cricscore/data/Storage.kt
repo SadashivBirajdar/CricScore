@@ -72,6 +72,23 @@ interface ScoreDao {
     @Query("SELECT * FROM players WHERE id = :id")
     suspend fun player(id: Long): PlayerEntity?
 
+    @Query("SELECT * FROM players")
+    suspend fun playersOnce(): List<PlayerEntity>
+
+    @Transaction
+    suspend fun restoreDefaultTeams() {
+        val players = playersOnce()
+        val restored = DefaultPlayers.restoration(players.map {
+            PlayerProfile(it.id, it.name, it.team, it.role, it.logoUri)
+        })
+        DefaultPlayers.rosters.keys.forEach { name ->
+            createTeam(TeamEntity(name.lowercase(java.util.Locale.ROOT), name))
+        }
+        restored.forEach { player ->
+            savePlayer(PlayerEntity(player.id, player.name, player.team, player.role, player.logoUri))
+        }
+    }
+
     @Query("SELECT * FROM teams ORDER BY name COLLATE NOCASE")
     fun teams(): Flow<List<TeamEntity>>
 
@@ -241,6 +258,7 @@ class RoomScoreRepository(private val dao: ScoreDao, private val context: Contex
     }
 
     override fun teams(): Flow<List<String>> = dao.teams().map { teams -> teams.map { it.name } }
+    override suspend fun restoreDefaultTeams() = dao.restoreDefaultTeams()
     override suspend fun createTeam(name: String): Boolean =
         dao.createTeam(TeamEntity(name.trim().lowercase(java.util.Locale.ROOT), name.trim())) != -1L
     override fun teamLogos(): Flow<Map<String, String>> = dao.teamsWithLogos().map { teams ->

@@ -38,6 +38,19 @@ data class Batting(val name: String, var runs: Int = 0, var balls: Int = 0,
                    var fours: Int = 0, var sixes: Int = 0, var dismissal: String = "",
                    var appeared: Boolean = false)
 data class Bowling(val name: String, var balls: Int = 0, var runs: Int = 0, var wickets: Int = 0)
+data class FallOfWicket(val wicket: Int, val runs: Int, val batter: String, val legalBalls: Int)
+data class PowerOverDetails(
+    val over: Int,
+    val runs: Int = 0,
+    val extras: Int = 0,
+    val wickets: Int = 0,
+    val deductions: Int = 0,
+    val legalBalls: Int = 0,
+    val bowler: String = ""
+) {
+    val netRuns: Int get() = runs - deductions
+}
+
 data class InningsState(
     val team: String,
     val batting: List<Batting>,
@@ -53,8 +66,12 @@ data class InningsState(
     val previousBowler: String,
     val complete: Boolean,
     val powerOver: Boolean? = null,
-    val powerOverUsed: Boolean = false
-)
+    val powerOverUsed: Boolean = false,
+    val fallOfWickets: List<FallOfWicket> = emptyList(),
+    val powerOvers: List<PowerOverDetails> = emptyList()
+) {
+    val runRate: Double? get() = if (legalBalls == 0) null else runs * 6.0 / legalBalls
+}
 
 data class MatchState(val innings: List<InningsState>, val result: String?) {
     val current: InningsState get() = innings.last()
@@ -89,6 +106,8 @@ object Cricket {
         var previousBowler = ""
         var powerOver: Boolean? = null
         var powerOverUsed = false
+        val fallOfWickets = mutableListOf<FallOfWicket>()
+        val powerOvers = linkedMapOf<Int, PowerOverDetails>()
         for (ball in balls) {
             if (config.manualSelection) {
                 if (striker.isEmpty()) striker = ball.striker
@@ -105,6 +124,18 @@ object Cricket {
             val batRuns = if (ball.extra == Extra.NONE || ball.extra == Extra.NO_BALL) ball.runs * multiplier else 0
             val extraRuns = (extraBase + if (ball.extra == Extra.WIDE || ball.extra == Extra.BYE || ball.extra == Extra.LEG_BYE) ball.runs else 0) * multiplier
             val penalty = if (multiplier == 2 && ball.dismissal != Dismissal.NONE) 5 else 0
+            if (powerOver == true) {
+                val over = legal / 6 + 1
+                val details = powerOvers[over] ?: PowerOverDetails(over)
+                powerOvers[over] = details.copy(
+                    bowler = ball.bowler,
+                    runs = details.runs + batRuns + extraRuns,
+                    extras = details.extras + extraRuns,
+                    wickets = details.wickets + if (ball.dismissal != Dismissal.NONE) 1 else 0,
+                    deductions = details.deductions + penalty,
+                    legalBalls = details.legalBalls + if (ball.extra != Extra.WIDE && ball.extra != Extra.NO_BALL) 1 else 0
+                )
+            }
             val batter = batting.first { it.name == striker }
             batter.runs += batRuns
             if (ball.extra != Extra.WIDE) batter.balls++
@@ -125,6 +156,7 @@ object Cricket {
             }
             if (ball.dismissal != Dismissal.NONE) {
                 wickets++
+                fallOfWickets.add(FallOfWicket(wickets, score, ball.dismissed, legal))
                 batting.first { it.name == ball.dismissed }.dismissal = ball.dismissal.name.replace('_', ' ').lowercase()
                 if (ball.dismissal != Dismissal.RUN_OUT) bowler.wickets++
                 val replacement = if (config.manualSelection) "" else
@@ -142,7 +174,7 @@ object Cricket {
             (target != null && score > target)
         return InningsState(if (index == 0) config.team1 else config.team2, batting, bowling,
             striker, nonStriker, score, wickets, legal, extras, penalties,
-            currentBowler, previousBowler, complete, powerOver, powerOverUsed)
+            currentBowler, previousBowler, complete, powerOver, powerOverUsed, fallOfWickets, powerOvers.values.toList())
     }
 
     fun validate(config: MatchConfig, state: MatchState, ball: Delivery): String? {

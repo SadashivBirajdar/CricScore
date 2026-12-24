@@ -21,7 +21,8 @@ data class PlayerStats(
     val runsConceded: Int = 0,
     val wickets: Int = 0,
     val bestWickets: Int = 0,
-    val bestRuns: Int = 0
+    val bestRuns: Int = 0,
+    val matchesPlayed: Int = 0
 ) {
     val battingAverage: Double? get() = if (dismissals > 0) runs.toDouble() / dismissals else null
     val strikeRate: Double? get() = if (ballsFaced > 0) runs * 100.0 / ballsFaced else null
@@ -35,7 +36,17 @@ data class PlayerStats(
 data class TournamentStats(val tournament: String, val completedMatches: Int, val players: List<PlayerStats>)
 
 object TournamentStatistics {
-    fun calculate(matches: List<SavedMatch>): List<TournamentStats> {
+    fun calculatePlayer(name: String, team: String?, matches: List<SavedMatch>): PlayerStats {
+        val career = calculate(matches.map { it.copy(config = it.config.copy(tournament = "Career")) },
+            combineTeams = team == null).singleOrNull()
+        return career?.players?.firstOrNull {
+            identity(it.name) == identity(name) && (team == null || identity(it.team) == identity(team))
+        } ?: PlayerStats(name, team.orEmpty())
+    }
+
+    fun calculate(matches: List<SavedMatch>): List<TournamentStats> = calculate(matches, false)
+
+    private fun calculate(matches: List<SavedMatch>, combineTeams: Boolean): List<TournamentStats> {
         return matches.groupBy { identity(it.config.tournament) }.values.map { group ->
             val players = linkedMapOf<Pair<String, String>, PlayerStats>()
             var completed = 0
@@ -43,10 +54,18 @@ object TournamentStatistics {
                 val state = Cricket.calculate(match.config, match.deliveries)
                 if (state.result == null) return@forEach
                 completed++
+                val participants = listOf(match.config.team1 to match.config.players1, match.config.team2 to match.config.players2)
+                    .flatMap { (team, names) -> names.map { name -> team to name } }
+                    .distinctBy { (team, name) -> (if (combineTeams) "" else identity(team)) to identity(name) }
+                participants.forEach { (team, name) ->
+                    val key = (if (combineTeams) "" else identity(team)) to identity(name)
+                    val current = players[key] ?: PlayerStats(name, team)
+                    players[key] = current.copy(matchesPlayed = current.matchesPlayed + 1)
+                }
                 state.innings.forEachIndexed { index, innings ->
                     val bowlingTeam = if (index == 0) match.config.team2 else match.config.team1
                     innings.batting.filter { it.appeared }.forEach { batter ->
-                        val key = identity(innings.team) to identity(batter.name)
+                        val key = (if (combineTeams) "" else identity(innings.team)) to identity(batter.name)
                         val current = players[key] ?: PlayerStats(batter.name, innings.team)
                         players[key] = current.copy(
                             battingInnings = current.battingInnings + 1,
@@ -62,7 +81,7 @@ object TournamentStatistics {
                     }
                     val usedBowlers = match.deliveries.filter { it.innings == index }.map { identity(it.bowler) }.toSet()
                     innings.bowling.filter { identity(it.name) in usedBowlers }.forEach { bowler ->
-                        val key = identity(bowlingTeam) to identity(bowler.name)
+                        val key = (if (combineTeams) "" else identity(bowlingTeam)) to identity(bowler.name)
                         val current = players[key] ?: PlayerStats(bowler.name, bowlingTeam)
                         val best = current.bowlingInnings == 0 || bowler.wickets > current.bestWickets ||
                             (bowler.wickets == current.bestWickets && bowler.runs < current.bestRuns)
